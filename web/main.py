@@ -183,11 +183,14 @@ async def main_page(request: Request):
     })
 
 
-# ─── HTMX Tab Endpoints ─────────────────────────────────────────────────
+# ─── HTMX Panel Endpoints (3-Panel Layout) ──────────────────────────────
 
-@app.get("/tabs/past-runs", response_class=HTMLResponse)
-async def tab_past_runs(request: Request):
-    """Return HTML fragment for past runs tab."""
+@app.get("/panels/past-runs", response_class=HTMLResponse)
+async def panel_past_runs(request: Request):
+    """
+    Return HTML fragment for Past Runs left panel.
+    Shows list of past sessions with status, date, and recreate button.
+    """
     sessions = await get_all_sessions()
     
     # Filter out in-progress sessions for past runs
@@ -197,7 +200,7 @@ async def tab_past_runs(request: Request):
     
     if not past_sessions:
         html_parts.append("""
-        <div style="text-align:center;padding:2rem;color:#8b949e;">
+        <div class="empty-state" style="padding:1rem;">
             No past runs yet. Start a session to see it here.
         </div>
         """)
@@ -212,31 +215,37 @@ async def tab_past_runs(request: Request):
             atoms_passed = session.get("atoms_passed", 0)
             atoms_failed = session.get("atoms_failed", 0)
             
+            # Build title
+            title = f"{mode.title()} Run — {provider}"
+            
             html_parts.append(f"""
             <div class="run-card">
+                <div class="run-title">
+                    <span class="status-dot {status_class}"></span>{title}
+                </div>
                 <div class="run-meta">
-                    <span class="run-id">#{run_id} · {time_ago}</span>
-                    <span class="run-name">{mode.title()} Run — {provider}</span>
+                    <span class="run-date">#{run_id} · {time_ago}</span>
+                    <span class="cost-badge">${atoms_passed * 0.01 + atoms_failed * 0.02:.2f}</span>
                 </div>
-                <div style="display:flex;gap:10px;align-items:center">
-                    <span class="run-status {status_class}">{session.get('status', 'unknown')}</span>
-                    <button class="recreate-btn"
-                            hx-post="/runs/{session['id']}/recreate"
-                            hx-confirm="Recreate this run with the same config?"
-                            hx-target="#tab-content"
-                            hx-swap="innerHTML">
-                        ↺ Recreate
-                    </button>
-                </div>
+                <button class="recreate-btn"
+                        hx-post="/runs/{session['id']}/recreate"
+                        hx-confirm="Recreate this run with the same config?"
+                        hx-target="#center-log"
+                        hx-swap="beforeend">
+                    ↺ Recreate Run
+                </button>
             </div>
             """)
     
     return HTMLResponse(content="".join(html_parts))
 
 
-@app.get("/tabs/current-run", response_class=HTMLResponse)
-async def tab_current_run(request: Request):
-    """Return HTML fragment for current run tab with polling."""
+@app.get("/panels/current-run", response_class=HTMLResponse)
+async def panel_current_run(request: Request):
+    """
+    Return HTML fragment for Current Run center panel.
+    Includes run header with progress, log stream area, and gate zone.
+    """
     # Check for in-progress session
     session = await get_in_progress_session()
     
@@ -244,8 +253,8 @@ async def tab_current_run(request: Request):
     atomic = await get_latest_atomic_file()
     
     if not session and not atomic:
-        # Return demo/content for display purposes
-        return HTMLResponse(content=get_demo_current_run())
+        # Return demo/waiting content
+        return HTMLResponse(content=get_demo_center_panel())
     
     if session:
         atoms = await get_atoms_for_session(session["id"])
@@ -261,149 +270,197 @@ async def tab_current_run(request: Request):
     progress_pct = int((done_atoms / total_atoms * 100)) if total_atoms > 0 else 0
     
     run_id = session.get("id", "unknown")[:8]
+    status = session.get("status", "unknown")
     
-    # Build atom list HTML
-    atom_items = []
-    for i, atom in enumerate(atoms, 1):
-        atom_id = atom.get("id", f"atm_{i:02d}")[:8]
-        verdict = atom.get("verdict", "pending")
+    # Determine status text
+    if status == "in_progress":
+        status_text = f"● {done_atoms} / {total_atoms} atoms complete"
+    else:
+        status_text = f"✓ Completed"
+    
+    # Find pending/gate atoms for action buttons
+    gate_atoms = [a for a in atoms if a.get("verdict") == "pending"]
+    
+    # Build gate blocks HTML
+    gate_blocks = []
+    for atom in gate_atoms:
+        atom_id = atom.get("id", "unknown")[:8]
         
-        # Get atom name from intent or action
+        # Get atom description
         if atom.get("intent"):
-            name = atom["intent"].get("description", f"Atom {i}")[:50]
-        elif atom.get("system_action"):
-            name = f"⚙️ {atom['system_action'].get('action', 'system')}"
+            preview = atom["intent"].get("description", "Pending decision")[:100]
         elif atom.get("gate_action"):
-            name = f"🚪 {atom['gate_action'].get('gate_type', 'gate')}"
+            preview = f"Gate: {atom['gate_action'].get('gate_type', 'decision')}"
         else:
-            name = f"Atom {i}"
+            preview = "Awaiting approval"
         
-        # Truncate name
-        if len(name) > 40:
-            name = name[:37] + "..."
-        
-        status_class = get_status_class(verdict)
-        
-        # Action buttons (enabled only for pending/gate atoms)
-        actions_disabled = "disabled" if verdict != "pending" else ""
-        
-        atom_items.append(f"""
-        <div class="atom-item">
-            <span class="atom-name">{name}</span>
-            <div style="display:flex;align-items:center">
-                <span class="atom-status-badge {status_class}">{verdict}</span>
-                <div class="atom-actions">
-                    <button class="btn-approve" {actions_disabled} hx-post="/atoms/{atom_id}/approve" hx-swap="none">✓ Approve</button>
-                    <button class="btn-reject" {actions_disabled} hx-post="/atoms/{atom_id}/reject" hx-swap="none">✗ Reject</button>
-                    <button class="btn-escalate" {actions_disabled} hx-post="/atoms/{atom_id}/escalate" hx-swap="none">⬆ Escalate</button>
-                </div>
+        gate_blocks.append(f"""
+        <div id="gate-{atom_id}" class="gate-block">
+            <span class="gate-label">🔴 Gate · {atom_id}</span>
+            <pre class="gate-preview">{preview}</pre>
+            <textarea class="gate-note" rows="2" name="note"
+                      placeholder="Optional note for escalation…"></textarea>
+            <div class="gate-actions">
+                <button class="btn-approve"
+                        hx-post="/atoms/{atom_id}/approve"
+                        hx-target="#gate-{atom_id}"
+                        hx-swap="outerHTML">✓ Approve</button>
+                <button class="btn-reject"
+                        hx-post="/atoms/{atom_id}/reject"
+                        hx-target="#gate-{atom_id}"
+                        hx-swap="outerHTML">✗ Reject</button>
+                <button class="btn-escalate"
+                        hx-include="[name='note']"
+                        hx-post="/atoms/{atom_id}/escalate"
+                        hx-target="#gate-{atom_id}"
+                        hx-swap="outerHTML">⬆ Escalate</button>
             </div>
         </div>
         """)
     
-    # Determine polling header
-    poll_trigger = ""
-    if session.get("status") == "in_progress":
-        poll_trigger = '''hx-get="/tabs/current-run" hx-trigger="every 3s" hx-swap="outerHTML"'''
+    gate_html = "".join(gate_blocks) if gate_blocks else ""
     
     html = f"""
-    <div class="run-progress" {poll_trigger}>
-        <div class="progress-header">
-            <span>Run <strong>#{run_id}</strong> — Execution</span>
-            <span class="htmx-indicator">↻ syncing…</span>
-            <span style="font-size:0.85rem;color:#8b949e">Step {done_atoms} / {total_atoms}</span>
+    <!-- Run Header -->
+    <div class="run-header">
+        <div class="run-header-top">
+            <span class="run-title-main">⚡ Run #{run_id}</span>
+            <span class="cost-badge">$0.02</span>
         </div>
-
-        <div class="progress-bar-wrap">
-            <div class="progress-bar" style="width: {progress_pct}%"></div>
+        <div class="token-wrap">
+            <div class="token-bar" style="width: {progress_pct}%"></div>
         </div>
-
-        <div class="atom-list">
-            {"".join(atom_items)}
+        <div class="progress-pill">
+            {status_text}
         </div>
     </div>
+
+    <!-- Log Stream -->
+    <div id="center-log" class="log-stream">
+        <details class="log-section" open>
+            <summary>► Thinking</summary>
+            <div class="log-line info">Analyzing source schema against target model…</div>
+        </details>
+        <div class="log-line success">✓ Fetched 1,204 source records</div>
+        <div class="log-line warn">⚠ 3 records failed type check on col "user_id"</div>
+    </div>
+
+    <!-- Gate Atom Zone -->
+    <div id="gate-zone" class="gate-zone">
+        {gate_html}
+    </div>
+
+    <!-- Auto-approve Bar -->
+    <div class="auto-approve-bar">
+        <span>Auto-approve: Read (all), Edit (all), All Commands</span>
+        <span>›</span>
+    </div>
+
+    <!-- Input Bar -->
+    <form class="input-bar"
+          hx-post="/run/current/message"
+          hx-target="#center-log"
+          hx-swap="beforeend"
+          hx-on:htmx-after-request="this.reset()">
+        <input type="text" name="message" placeholder="Type your task here…" autocomplete="off"/>
+        <button type="submit">➤</button>
+    </form>
     """
     
     return HTMLResponse(content=html)
 
 
-def get_demo_current_run() -> str:
-    """Return demo content when no real session is running."""
+def get_demo_center_panel() -> str:
+    """Return demo content for center panel when no session is running."""
     return """
-    <div class="run-progress">
-        <div class="progress-header">
-            <span>Run <strong>#demo_01</strong> — Demo Run</span>
-            <span class="htmx-indicator">↻ waiting for session…</span>
-            <span style="font-size:0.85rem;color:#8b949e">No active session</span>
+    <!-- Run Header -->
+    <div class="run-header">
+        <div class="run-header-top">
+            <span class="run-title-main">⚡ Waiting for Session</span>
+            <span class="cost-badge">$0.00</span>
         </div>
-
-        <div class="progress-bar-wrap">
-            <div class="progress-bar" style="width: 0%"></div>
+        <div class="token-wrap">
+            <div class="token-bar" style="width: 0%"></div>
         </div>
-
-        <div class="atom-list">
-            <div class="atom-item">
-                <span class="atom-name">🔗 Fetch source records</span>
-                <div style="display:flex;align-items:center">
-                    <span class="atom-status-badge done">done</span>
-                    <div class="atom-actions">
-                        <button class="btn-approve" disabled>✓ Approve</button>
-                        <button class="btn-reject" disabled>✗ Reject</button>
-                        <button class="btn-escalate" disabled>⬆ Escalate</button>
-                    </div>
-                </div>
-            </div>
-
-            <div class="atom-item">
-                <span class="atom-name">🧹 Deduplicate entries</span>
-                <div style="display:flex;align-items:center">
-                    <span class="atom-status-badge running">running</span>
-                    <div class="atom-actions">
-                        <button class="btn-approve" disabled>✓ Approve</button>
-                        <button class="btn-reject" disabled>✗ Reject</button>
-                        <button class="btn-escalate" disabled>⬆ Escalate</button>
-                    </div>
-                </div>
-            </div>
-
-            <div class="atom-item">
-                <span class="atom-name">📊 Aggregate metrics</span>
-                <div style="display:flex;align-items:center">
-                    <span class="atom-status-badge pending">pending</span>
-                    <div class="atom-actions">
-                        <button class="btn-approve" disabled>✓ Approve</button>
-                        <button class="btn-reject" disabled>✗ Reject</button>
-                        <button class="btn-escalate" disabled>⬆ Escalate</button>
-                    </div>
-                </div>
-            </div>
+        <div class="progress-pill">
+            ● No active session
         </div>
     </div>
+
+    <!-- Log Stream -->
+    <div id="center-log" class="log-stream">
+        <div class="empty-state">
+            Waiting for session to start...
+        </div>
+    </div>
+
+    <!-- Gate Atom Zone -->
+    <div id="gate-zone" class="gate-zone">
+    </div>
+
+    <!-- Auto-approve Bar -->
+    <div class="auto-approve-bar">
+        <span>Auto-approve: Read (all), Edit (all), All Commands</span>
+        <span>›</span>
+    </div>
+
+    <!-- Input Bar -->
+    <form class="input-bar"
+          hx-post="/run/current/message"
+          hx-target="#center-log"
+          hx-swap="beforeend"
+          hx-on:htmx-after-request="this.reset()">
+        <input type="text" name="message" placeholder="Type your task here…" autocomplete="off"/>
+        <button type="submit">➤</button>
+    </form>
     """
 
 
-@app.get("/tabs/notes", response_class=HTMLResponse)
-async def tab_notes(request: Request, session_id: str = "ses_8f3a91c"):
-    """Return HTML fragment for notes tab."""
+@app.get("/panels/notes", response_class=HTMLResponse)
+async def panel_notes(request: Request, session_id: str = "ses_8f3a91c"):
+    """Return HTML fragment for Notes right panel."""
     notes = session_notes.get(session_id, "")
     
+    # Return just the textarea content for the panel
     html = f"""
-    <form hx-post="/session/{session_id}/notes"
-            hx-swap="none"
-            hx-on:htmx-after-request="
-                let el = document.getElementById('save-ok');
-                el.style.display='inline';
-                setTimeout(() => el.style.display='none', 2000);
-            ">
-        <textarea class="notes-area" name="notes" placeholder="Jot down observations, ideas, or flags for this session…">{notes}</textarea>
-        <div class="notes-save-row">
+    <form style="flex:1;display:flex;flex-direction:column;"
+          hx-post="/panels/notes"
+          hx-swap="none"
+          hx-on:htmx-after-request="
+            let el = document.getElementById('save-ok');
+            el.classList.add('show');
+            setTimeout(() => el.classList.remove('show'), 2000);
+          ">
+        <textarea class="notes-area" name="notes"
+                  placeholder="Jot observations, ideas, flags…&#10;&#10;@ to mention a run or atom">{notes}</textarea>
+        <div class="notes-footer">
             <span id="save-ok" class="save-indicator">✓ Saved</span>
-            <button type="submit" class="save-btn">Save Notes</button>
+            <button type="submit" class="save-btn">Save</button>
         </div>
     </form>
     """
     
     return HTMLResponse(content=html)
+
+
+# ─── Legacy Tab Endpoints (for backward compatibility) ─────────────────
+
+@app.get("/tabs/past-runs", response_class=HTMLResponse)
+async def tab_past_runs(request: Request):
+    """Legacy endpoint - redirects to panel."""
+    return await panel_past_runs(request)
+
+
+@app.get("/tabs/current-run", response_class=HTMLResponse)
+async def tab_current_run(request: Request):
+    """Legacy endpoint - redirects to panel."""
+    return await panel_current_run(request)
+
+
+@app.get("/tabs/notes", response_class=HTMLResponse)
+async def tab_notes(request: Request):
+    """Legacy endpoint - redirects to panel."""
+    return await panel_notes(request)
 
 
 # ─── Action Endpoints ───────────────────────────────────────────────────

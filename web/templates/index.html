@@ -1,126 +1,305 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
+  <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>Session Runs Viewer</title>
+  <title>AutomicCoder</title>
   <script src="https://unpkg.com/htmx.org@2.0.0"></script>
+  <script src="https://cdn.jsdelivr.net/npm/htmx-ext-sse/dist/sse.js"></script>
   <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: system-ui, sans-serif; background: #0f1117; color: #e1e4e8; }
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #0f1117; color: #e1e4e8; font-family: system-ui, sans-serif; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
 
-    /* ── Layout ── */
-    .viewport { max-width: 1100px; margin: 2rem auto; padding: 0 1rem; }
-    .session-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; }
-    .session-header h1 { font-size: 1.2rem; color: #8b949e; }
-    .session-id { font-size: 0.85rem; background: #21262d; padding: 4px 10px; border-radius: 20px; color: #58a6ff; }
-
-    /* ── Tabs ── */
-    .tab-bar { display: flex; gap: 4px; border-bottom: 1px solid #30363d; margin-bottom: 1.5rem; }
-    .tab-bar button {
-      padding: 10px 18px; border: none; background: transparent;
-      color: #8b949e; cursor: pointer; border-bottom: 2px solid transparent;
-      font-size: 0.9rem; transition: all 0.15s;
+    /* ── Topbar ── */
+    .topbar {
+      height: 42px; background: #161b22; border-bottom: 1px solid #30363d;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 1rem; flex-shrink: 0;
     }
-    .tab-bar button:hover { color: #e1e4e8; }
-    .tab-bar button.active { color: #58a6ff; border-bottom-color: #58a6ff; }
+    .topbar-center { font-size: 0.9rem; font-weight: 600; color: #8b949e; letter-spacing: 0.04em; }
+    .topbar-side { display: flex; gap: 6px; }
+    .panel-toggle {
+      background: transparent; border: 1px solid #30363d; color: #8b949e;
+      padding: 4px 10px; border-radius: 5px; cursor: pointer; font-size: 0.78rem;
+      transition: all 0.15s;
+    }
+    .panel-toggle:hover, .panel-toggle.active { background: #21262d; color: #58a6ff; border-color: #58a6ff; }
 
-    /* ── Past Runs Tab ── */
+    /* ── 3-Panel Workspace ── */
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 0px 1fr 0px;   /* collapsed by default */
+      grid-template-rows: 1fr;
+      transition: grid-template-columns 0.25s ease;
+      overflow: hidden;
+    }
+    .workspace.left-open  { grid-template-columns: 280px 1fr 0px; }
+    .workspace.right-open { grid-template-columns: 0px 1fr 300px; }
+    .workspace.both-open  { grid-template-columns: 280px 1fr 300px; }
+
+    /* ── Panels ── */
+    .panel {
+      overflow: hidden; border-right: 1px solid #30363d;
+      display: flex; flex-direction: column;
+      transition: opacity 0.2s;
+    }
+    .panel.right-panel { border-right: none; border-left: 1px solid #30363d; }
+    .panel-header {
+      padding: 10px 14px; font-size: 0.75rem; font-weight: 600;
+      color: #8b949e; text-transform: uppercase; letter-spacing: 0.06em;
+      border-bottom: 1px solid #30363d; flex-shrink: 0;
+    }
+    .panel-body { flex: 1; overflow-y: auto; padding: 10px; }
+
+    /* ── Past Run Cards ── */
     .run-card {
-      background: #161b22; border: 1px solid #30363d; border-radius: 8px;
-      padding: 1rem 1.2rem; margin-bottom: 0.75rem;
-      display: flex; justify-content: space-between; align-items: center;
+      background: #161b22; border: 1px solid #30363d; border-radius: 6px;
+      padding: 10px 12px; margin-bottom: 8px; cursor: pointer;
     }
-    .run-meta { display: flex; flex-direction: column; gap: 4px; }
-    .run-meta .run-id { font-size: 0.8rem; color: #8b949e; }
-    .run-meta .run-name { font-size: 0.95rem; font-weight: 500; }
-    .run-status { font-size: 0.75rem; padding: 2px 8px; border-radius: 12px; }
-    .run-status.success { background: #1a4731; color: #3fb950; }
-    .run-status.failed  { background: #4b1113; color: #f85149; }
+    .run-card:hover { border-color: #58a6ff; }
+    .run-card .run-title { font-size: 0.82rem; color: #e1e4e8; margin-bottom: 4px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .run-card .run-meta { display: flex; justify-content: space-between; align-items: center; }
+    .run-card .run-date { font-size: 0.72rem; color: #8b949e; }
+    .cost-badge {
+      font-size: 0.7rem; background: #21262d; border: 1px solid #30363d;
+      padding: 1px 7px; border-radius: 10px; color: #3fb950;
+    }
+    .status-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 5px; }
+    .status-dot.success { background: #3fb950; }
+    .status-dot.failed  { background: #f85149; }
     .recreate-btn {
-      background: #21262d; border: 1px solid #30363d; color: #58a6ff;
-      padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 0.85rem;
+      width: 100%; margin-top: 8px; background: transparent; border: 1px solid #30363d;
+      color: #58a6ff; padding: 4px; border-radius: 4px; cursor: pointer; font-size: 0.75rem;
     }
-    .recreate-btn:hover { background: #30363d; }
+    .recreate-btn:hover { background: #21262d; }
 
-    /* ── Current Run Tab ── */
-    .run-progress { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 1.2rem; }
-    .progress-header { display: flex; justify-content: space-between; margin-bottom: 1rem; }
-    .progress-bar-wrap { background: #21262d; border-radius: 4px; height: 6px; margin-bottom: 1.2rem; }
-    .progress-bar { height: 6px; border-radius: 4px; background: #238636; transition: width 0.4s; }
-    .atom-list { display: flex; flex-direction: column; gap: 0.6rem; }
-    .atom-item {
-      background: #0d1117; border: 1px solid #30363d; border-radius: 6px;
-      padding: 0.8rem 1rem; display: flex; justify-content: space-between; align-items: center;
+    /* ── Center: Current Run ── */
+    .center-panel { display: flex; flex-direction: column; overflow: hidden; }
+
+    .run-header {
+      padding: 10px 14px; background: #161b22; border-bottom: 1px solid #30363d;
+      flex-shrink: 0;
     }
-    .atom-name { font-size: 0.9rem; }
-    .atom-status-badge { font-size: 0.72rem; padding: 2px 8px; border-radius: 10px; margin-right: 10px; }
-    .atom-status-badge.running  { background: #1c3553; color: #58a6ff; }
-    .atom-status-badge.pending  { background: #2a2a2a; color: #8b949e; }
-    .atom-status-badge.done     { background: #1a4731; color: #3fb950; }
-    .atom-actions { display: flex; gap: 6px; }
-    .atom-actions button {
-      padding: 4px 10px; border-radius: 5px; border: none; cursor: pointer; font-size: 0.78rem;
-    }
-    .btn-approve   { background: #238636; color: #fff; }
-    .btn-reject    { background: #b91c1c; color: #fff; }
-    .btn-escalate  { background: #9a3412; color: #fff; }
-    .btn-approve:hover  { background: #2ea043; }
-    .btn-reject:hover   { background: #dc2626; }
-    .btn-escalate:hover { background: #c2410c; }
-    .atom-actions button:disabled {
-      background: #30363d; color: #6e7681; cursor: not-allowed;
+    .run-header-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+    .run-title-main { font-size: 0.9rem; font-weight: 600; }
+    .token-wrap { background: #21262d; border-radius: 3px; height: 4px; }
+    .token-bar  { height: 4px; border-radius: 3px; background: #238636; width: 44%; transition: width 0.5s; }
+
+    .progress-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 0.75rem; color: #3fb950; background: #1a4731;
+      padding: 3px 10px; border-radius: 12px; margin-top: 6px;
     }
 
-    /* ── Notes Tab ── */
+    /* ── Log Stream ── */
+    .log-stream {
+      flex: 1; overflow-y: auto; padding: 12px 16px;
+      font-family: 'Courier New', monospace; font-size: 0.8rem; line-height: 1.6;
+    }
+    .log-line { color: #8b949e; padding: 1px 0; }
+    .log-line.info    { color: #8b949e; }
+    .log-line.success { color: #3fb950; }
+    .log-line.warn    { color: #d29922; }
+    .log-section {
+      background: #161b22; border: 1px solid #30363d; border-radius: 5px;
+      padding: 6px 10px; margin: 6px 0;
+    }
+    .log-section summary { cursor: pointer; color: #58a6ff; font-size: 0.8rem; }
+
+    /* ── Gate Atom Block ── */
+    .gate-zone { padding: 10px 16px; flex-shrink: 0; }
+    .gate-block {
+      background: #1c2128; border: 1px solid #d29922; border-radius: 8px;
+      padding: 12px 14px;
+    }
+    .gate-label { font-size: 0.8rem; color: #d29922; font-weight: 600; margin-bottom: 6px; display: block; }
+    .gate-preview {
+      font-family: monospace; font-size: 0.75rem; background: #0d1117;
+      padding: 6px 10px; border-radius: 4px; color: #8b949e; margin-bottom: 10px;
+      white-space: pre-wrap;
+    }
+    .gate-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .gate-actions button { padding: 6px 14px; border: none; border-radius: 5px; cursor: pointer; font-size: 0.8rem; font-weight: 500; }
+    .btn-approve  { background: #238636; color: #fff; }
+    .btn-reject   { background: #b91c1c; color: #fff; }
+    .btn-escalate { background: #9a3412; color: #fff; }
+    .gate-note {
+      width: 100%; margin-top: 8px; background: #0d1117; border: 1px solid #30363d;
+      color: #e1e4e8; padding: 6px 10px; border-radius: 4px; font-size: 0.78rem;
+      resize: none;
+    }
+
+    /* ── Input Bar ── */
+    .input-bar {
+      display: flex; gap: 8px; padding: 10px 14px;
+      border-top: 1px solid #30363d; flex-shrink: 0; background: #161b22;
+    }
+    .input-bar input {
+      flex: 1; background: #21262d; border: 1px solid #30363d; color: #e1e4e8;
+      padding: 8px 12px; border-radius: 6px; font-size: 0.85rem;
+    }
+    .input-bar input:focus { outline: none; border-color: #58a6ff; }
+    .input-bar button {
+      background: #238636; color: #fff; border: none;
+      padding: 8px 16px; border-radius: 6px; cursor: pointer;
+    }
+    .auto-approve-bar {
+      padding: 6px 14px; background: #0d1117; border-top: 1px solid #30363d;
+      font-size: 0.72rem; color: #8b949e; display: flex; justify-content: space-between;
+      cursor: pointer; flex-shrink: 0;
+    }
+    .auto-approve-bar:hover { color: #e1e4e8; }
+
+    /* ── Notes Panel ── */
     .notes-area {
-      width: 100%; min-height: 300px; background: #161b22; color: #e1e4e8;
-      border: 1px solid #30363d; border-radius: 8px; padding: 1rem;
-      font-family: 'Courier New', monospace; font-size: 0.9rem; resize: vertical;
+      flex: 1; background: transparent; color: #e1e4e8; border: none;
+      padding: 12px; font-family: 'Courier New', monospace; font-size: 0.82rem;
+      resize: none; line-height: 1.7;
     }
-    .notes-area:focus { outline: none; border-color: #58a6ff; }
-    .notes-save-row { display: flex; justify-content: flex-end; margin-top: 0.75rem; }
+    .notes-area:focus { outline: none; }
+    .notes-footer {
+      padding: 8px 12px; border-top: 1px solid #30363d; display: flex;
+      justify-content: space-between; align-items: center; flex-shrink: 0;
+    }
+    .save-indicator { font-size: 0.72rem; color: #3fb950; opacity: 0; transition: opacity 0.3s; }
+    .save-indicator.show { opacity: 1; }
     .save-btn {
-      background: #238636; color: #fff; border: none; padding: 7px 18px;
-      border-radius: 6px; cursor: pointer; font-size: 0.85rem;
+      background: #21262d; border: 1px solid #30363d; color: #58a6ff;
+      padding: 4px 12px; border-radius: 5px; cursor: pointer; font-size: 0.78rem;
     }
-    .save-btn:hover { background: #2ea043; }
-    .save-indicator { font-size: 0.78rem; color: #3fb950; display: none; align-self: center; margin-right: 10px; }
 
     /* ── Polling indicator ── */
     .htmx-indicator { opacity: 0; transition: opacity 0.2s; font-size: 0.75rem; color: #8b949e; }
     .htmx-request .htmx-indicator { opacity: 1; }
+
+    /* ── Empty State ── */
+    .empty-state {
+      text-align: center; padding: 2rem; color: #8b949e;
+    }
   </style>
 </head>
 <body>
 
-<div class="viewport">
+<!-- ── Topbar ── -->
+<div class="topbar">
+  <div class="topbar-side">
+    <button class="panel-toggle active" id="toggle-left" onclick="togglePanel('left')">
+      ☰ Past Runs
+    </button>
+  </div>
+  <span class="topbar-center">AutomicCoder</span>
+  <div class="topbar-side">
+    <button class="panel-toggle" id="toggle-right" onclick="togglePanel('right')">
+      Notes ☰
+    </button>
+  </div>
+</div>
 
-  <!-- Session Header -->
-  <div class="session-header">
-    <h1>Session Runs</h1>
-    <span class="session-id">session: {{ session_id }}</span>
+<!-- ── Workspace ── -->
+<div class="workspace" id="workspace">
+
+  <!-- LEFT: Past Runs -->
+  <div class="panel left-panel">
+    <div class="panel-header">Recent Runs</div>
+    <div class="panel-body"
+         hx-get="/panels/past-runs"
+         hx-trigger="load"
+         hx-swap="innerHTML">
+      <!-- Server returns run cards here -->
+    </div>
   </div>
 
-  <!-- Tab Bar -->
-  <div class="tab-bar"
-       hx-target="#tab-content"
-       hx-on:htmx-after-on-load="
-         document.querySelectorAll('.tab-bar button').forEach(b => b.classList.remove('active'));
-         event.target.classList.add('active');
-       ">
-    <button hx-get="/tabs/past-runs">📋 Past Runs</button>
-    <button hx-get="/tabs/current-run" class="active">⚡ Current Run</button>
-    <button hx-get="/tabs/notes">📝 Notes</button>
+  <!-- CENTER: Current Run -->
+  <div class="center-panel"
+       hx-get="/panels/current-run"
+       hx-trigger="load, every 5s"
+       hx-swap="innerHTML">
+
+    <!-- Run Header -->
+    <div class="run-header">
+      <div class="run-header-top">
+        <span class="run-title-main">⚡ Loading...</span>
+        <span class="cost-badge">$0.00</span>
+      </div>
+      <div class="token-wrap">
+        <div class="token-bar" style="width: 0%"></div>
+      </div>
+      <div class="progress-pill">
+        ● Waiting for session...
+      </div>
+    </div>
+
+    <!-- Log Stream -->
+    <div id="center-log" class="log-stream">
+      <div class="empty-state">Waiting for session to start...</div>
+    </div>
+
+    <!-- Gate Atom Zone -->
+    <div id="gate-zone" class="gate-zone">
+      <!-- Gate blocks will be inserted here by SSE or polling -->
+    </div>
+
+    <!-- Auto-approve Bar -->
+    <div class="auto-approve-bar">
+      <span>Auto-approve: Read (all), Edit (all), All Commands</span>
+      <span>›</span>
+    </div>
+
+    <!-- Input Bar -->
+    <form class="input-bar"
+          hx-post="/run/current/message"
+          hx-target="#center-log"
+          hx-swap="beforeend"
+          hx-on:htmx-after-request="this.reset()">
+      <input type="text" name="message" placeholder="Type your task here…" autocomplete="off"/>
+      <button type="submit">➤</button>
+    </form>
+
   </div>
 
-  <!-- Tab Content (default: Current Run loaded on page load) -->
-  <div id="tab-content"
-       hx-get="/tabs/current-run"
-       hx-trigger="load">
+  <!-- RIGHT: Notes -->
+  <div class="panel right-panel">
+    <div class="panel-header">Notes</div>
+    <form style="flex:1;display:flex;flex-direction:column;"
+          hx-post="/panels/notes"
+          hx-swap="none"
+          hx-on:htmx-after-request="
+            let el = document.getElementById('save-ok');
+            el.classList.add('show');
+            setTimeout(() => el.classList.remove('show'), 2000);
+          ">
+      <textarea class="notes-area" name="notes"
+                placeholder="Jot observations, ideas, flags…&#10;&#10;@ to mention a run or atom"></textarea>
+      <div class="notes-footer">
+        <span id="save-ok" class="save-indicator">✓ Saved</span>
+        <button type="submit" class="save-btn">Save</button>
+      </div>
+    </form>
   </div>
 
 </div>
+
+<script>
+  const state = { left: true, right: false };
+
+  function togglePanel(side) {
+    state[side] = !state[side];
+    document.getElementById('toggle-' + side).classList.toggle('active', state[side]);
+    applyLayout();
+  }
+
+  function applyLayout() {
+    const ws = document.getElementById('workspace');
+    ws.className = 'workspace' +
+      (state.left && state.right ? ' both-open'  :
+       state.left                ? ' left-open'  :
+       state.right               ? ' right-open' : '');
+  }
+
+  applyLayout(); // init
+</script>
 
 </body>
 </html>
