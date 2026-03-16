@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Session Runs Viewer</title>
+  <script src="https://unpkg.com/htmx.org@2.0.0"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, sans-serif; background: #0f1117; color: #e1e4e8; }
+
+    /* ── Layout ── */
+    .viewport { max-width: 1100px; margin: 2rem auto; padding: 0 1rem; }
+    .session-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; }
+    .session-header h1 { font-size: 1.2rem; color: #8b949e; }
+    .session-id { font-size: 0.85rem; background: #21262d; padding: 4px 10px; border-radius: 20px; color: #58a6ff; }
+
+    /* ── Tabs ── */
+    .tab-bar { display: flex; gap: 4px; border-bottom: 1px solid #30363d; margin-bottom: 1.5rem; }
+    .tab-bar button {
+      padding: 10px 18px; border: none; background: transparent;
+      color: #8b949e; cursor: pointer; border-bottom: 2px solid transparent;
+      font-size: 0.9rem; transition: all 0.15s;
+    }
+    .tab-bar button:hover { color: #e1e4e8; }
+    .tab-bar button.active { color: #58a6ff; border-bottom-color: #58a6ff; }
+
+    /* ── Past Runs Tab ── */
+    .run-card {
+      background: #161b22; border: 1px solid #30363d; border-radius: 8px;
+      padding: 1rem 1.2rem; margin-bottom: 0.75rem;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .run-meta { display: flex; flex-direction: column; gap: 4px; }
+    .run-meta .run-id { font-size: 0.8rem; color: #8b949e; }
+    .run-meta .run-name { font-size: 0.95rem; font-weight: 500; }
+    .run-status { font-size: 0.75rem; padding: 2px 8px; border-radius: 12px; }
+    .run-status.success { background: #1a4731; color: #3fb950; }
+    .run-status.failed  { background: #4b1113; color: #f85149; }
+    .recreate-btn {
+      background: #21262d; border: 1px solid #30363d; color: #58a6ff;
+      padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 0.85rem;
+    }
+    .recreate-btn:hover { background: #30363d; }
+
+    /* ── Current Run Tab ── */
+    .run-progress { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 1.2rem; }
+    .progress-header { display: flex; justify-content: space-between; margin-bottom: 1rem; }
+    .progress-bar-wrap { background: #21262d; border-radius: 4px; height: 6px; margin-bottom: 1.2rem; }
+    .progress-bar { height: 6px; border-radius: 4px; background: #238636; transition: width 0.4s; }
+    .atom-list { display: flex; flex-direction: column; gap: 0.6rem; }
+    .atom-item {
+      background: #0d1117; border: 1px solid #30363d; border-radius: 6px;
+      padding: 0.8rem 1rem; display: flex; justify-content: space-between; align-items: center;
+    }
+    .atom-name { font-size: 0.9rem; }
+    .atom-status-badge { font-size: 0.72rem; padding: 2px 8px; border-radius: 10px; margin-right: 10px; }
+    .atom-status-badge.running  { background: #1c3553; color: #58a6ff; }
+    .atom-status-badge.pending  { background: #2a2a2a; color: #8b949e; }
+    .atom-status-badge.done     { background: #1a4731; color: #3fb950; }
+    .atom-actions { display: flex; gap: 6px; }
+    .atom-actions button {
+      padding: 4px 10px; border-radius: 5px; border: none; cursor: pointer; font-size: 0.78rem;
+    }
+    .btn-approve   { background: #238636; color: #fff; }
+    .btn-reject    { background: #b91c1c; color: #fff; }
+    .btn-escalate  { background: #9a3412; color: #fff; }
+    .btn-approve:hover  { background: #2ea043; }
+    .btn-reject:hover   { background: #dc2626; }
+    .btn-escalate:hover { background: #c2410c; }
+    .atom-actions button:disabled {
+      background: #30363d; color: #6e7681; cursor: not-allowed;
+    }
+
+    /* ── Notes Tab ── */
+    .notes-area {
+      width: 100%; min-height: 300px; background: #161b22; color: #e1e4e8;
+      border: 1px solid #30363d; border-radius: 8px; padding: 1rem;
+      font-family: 'Courier New', monospace; font-size: 0.9rem; resize: vertical;
+    }
+    .notes-area:focus { outline: none; border-color: #58a6ff; }
+    .notes-save-row { display: flex; justify-content: flex-end; margin-top: 0.75rem; }
+    .save-btn {
+      background: #238636; color: #fff; border: none; padding: 7px 18px;
+      border-radius: 6px; cursor: pointer; font-size: 0.85rem;
+    }
+    .save-btn:hover { background: #2ea043; }
+    .save-indicator { font-size: 0.78rem; color: #3fb950; display: none; align-self: center; margin-right: 10px; }
+
+    /* ── Polling indicator ── */
+    .htmx-indicator { opacity: 0; transition: opacity 0.2s; font-size: 0.75rem; color: #8b949e; }
+    .htmx-request .htmx-indicator { opacity: 1; }
+  </style>
+</head>
+<body>
+
+<div class="viewport">
+
+  <!-- Session Header -->
+  <div class="session-header">
+    <h1>Session Runs</h1>
+    <span class="session-id">session: {{ session_id }}</span>
+  </div>
+
+  <!-- Tab Bar -->
+  <div class="tab-bar"
+       hx-target="#tab-content"
+       hx-on:htmx-after-on-load="
+         document.querySelectorAll('.tab-bar button').forEach(b => b.classList.remove('active'));
+         event.target.classList.add('active');
+       ">
+    <button hx-get="/tabs/past-runs">📋 Past Runs</button>
+    <button hx-get="/tabs/current-run" class="active">⚡ Current Run</button>
+    <button hx-get="/tabs/notes">📝 Notes</button>
+  </div>
+
+  <!-- Tab Content (default: Current Run loaded on page load) -->
+  <div id="tab-content"
+       hx-get="/tabs/current-run"
+       hx-trigger="load">
+  </div>
+
+</div>
+
+</body>
+</html>

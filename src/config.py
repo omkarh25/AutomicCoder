@@ -15,6 +15,7 @@ Sections:
   - refinement_limits: Escalation ladder caps (NEW)
   - director: DirectorAgent config (NEW)
   - atom_tail: Auto-injected system/gate atoms (NEW)
+  - notifications: Notification settings (NEW)
 """
 
 import json
@@ -169,6 +170,17 @@ class DirectorConfig:
 
 
 @dataclass
+class NotificationsConfig:
+    """
+    Notification configuration for external alerts.
+
+    Currently supports Discord webhooks for sending notifications
+    about task completion, failures, or other events.
+    """
+    discord_webhook: str | None = None
+
+
+@dataclass
 class JSONStoreConfig:
     """Paths for the 3-tier JSON working files."""
     plans_dir: str = "plans"
@@ -195,7 +207,19 @@ class AutomicConfig:
     refinement_limits: RefinementLimitsConfig = field(default_factory=RefinementLimitsConfig)
     atom_tail: AtomTailConfig = field(default_factory=AtomTailConfig)
     director: DirectorConfig = field(default_factory=DirectorConfig)
+    notifications: NotificationsConfig = field(default_factory=NotificationsConfig)
     json_store: JSONStoreConfig = field(default_factory=JSONStoreConfig)
+
+    def is_notifications_enabled(self) -> bool:
+        """
+        Check if notifications are enabled via Discord webhook.
+
+        Returns:
+            True if discord_webhook is configured (non-None and non-empty),
+            False otherwise.
+        """
+        webhook = self.notifications.discord_webhook
+        return webhook is not None and webhook.strip() != ""
 
 
 def _build_provider_settings(data: dict[str, Any]) -> ProviderSettings:
@@ -350,6 +374,13 @@ def load_config(config_path: Path | None = None) -> AutomicConfig:
             provider_override=d.get("provider_override"),
         )
 
+    # Notifications
+    if "notifications" in raw:
+        notif = raw["notifications"]
+        config.notifications = NotificationsConfig(
+            discord_webhook=notif.get("discord_webhook"),
+        )
+
     # JSON store paths
     if "json_store" in raw:
         js = raw["json_store"]
@@ -462,6 +493,9 @@ def save_config(config: AutomicConfig, config_path: Path | None = None) -> None:
             "allowed_scopes": config.director.allowed_scopes,
             "require_manual_approval": config.director.require_manual_approval,
             "provider_override": config.director.provider_override,
+        },
+        "notifications": {
+            "discord_webhook": config.notifications.discord_webhook,
         },
         "json_store": {
             "plans_dir": config.json_store.plans_dir,

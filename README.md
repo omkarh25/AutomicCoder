@@ -1,3 +1,5 @@
+Dont we have any sort of progress bar that gets logged. I thought our cli was top class
+
 For gate atoms, consider:
 
 gate_type: Literal["approval","smoke_test","review","escalation"]

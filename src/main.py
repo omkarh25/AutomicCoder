@@ -869,6 +869,22 @@ def config_show() -> None:
         show_warning("config.json not found.")
 
 
+@app.command()
+def web(
+    host: str = typer.Option("127.0.0.1", "--host", help="Host to bind to"),
+    port: int = typer.Option(8765, "--port", "-p", help="Port to bind to"),
+    no_browser: bool = typer.Option(False, "--no-browser", help="Don't open browser automatically"),
+) -> None:
+    """Start the web UI for Session Runs Viewer."""
+    from web.main import run_server
+    
+    show_info(f"Starting web UI at http://{host}:{port}")
+    show_info("Press Ctrl+C to stop the server")
+    
+    open_browser = not no_browser
+    run_server(host=host, port=port, open_browser_flag=open_browser)
+
+
 # ─── Director Subcommands ───────────────────────────────────────────────
 
 @director_app.command("propose")

@@ -72,8 +72,19 @@ def show_atom_plan(atoms: list) -> None:
         if hasattr(atom, "order"):
             order = str(atom.order)
             file_target = atom.targets[0].file if atom.targets else "—"
-            task_type = atom.intent.type.value if hasattr(atom.intent.type, "value") else str(atom.intent.type)
-            description = atom.intent.description
+            # Handle all atom kinds: LLM has intent, system/gate do not
+            if atom.intent is not None:
+                task_type = atom.intent.type.value if hasattr(atom.intent.type, "value") else str(atom.intent.type)
+                description = atom.intent.description
+            elif hasattr(atom, "system_action") and atom.system_action is not None:
+                task_type = "system"
+                description = f"⚙️  {atom.system_action.action}"
+            elif hasattr(atom, "gate_action") and atom.gate_action is not None:
+                task_type = "gate"
+                description = f"🚦 {atom.gate_action.gate_type}"
+            else:
+                task_type = str(getattr(atom, "kind", "—"))
+                description = "—"
             verdict = atom.verdict
         else:
             order = str(atom.get("order_idx", atom.get("order", "?")))
