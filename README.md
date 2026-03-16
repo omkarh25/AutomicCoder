@@ -1,83 +1,315 @@
-Dont we have any sort of progress bar that gets logged. I thought our cli was top class
+# AutomicCoder
 
-For gate atoms, consider:
+<p align="center">
+  <img src="https://img.shields.io/badge/python-3.11+-blue.svg" alt="Python 3.11+">
+  <img src="https://img.shields.io/badge/LLM-powered-purple" alt="LLM-powered">
+  <img src="https://img.shields.io/badge/atomic-decomposition-green" alt="Atomic">
+</p>
 
-gate_type: Literal["approval","smoke_test","review","escalation"]
+> **Atoms → Molecules → Usable Code.**
+> 
+> The universe doesn't care about your feature list. It cares about *composition*. About breaking the incomprehensible into the comprehensible. About taking the chaos of a raw idea and refining it, atom by atom, until something *works*.
 
-mode: Literal["manual","auto"] | None to override global CI/manual behavior per gate if needed later (e.g., always manual approval for dangerous changes).
+This isn't another "AI writes your code" tool. This is something different. This is a **philosophy** wrapped in a CLI.
 
-Snapshots as hashes (direction_snapshot, guidance_snapshot, from_todo_hash) are smart, but:
+---
 
-Make sure you also store the raw text in DB or an archive/ JSON for debugging; hashes alone tell you “something changed” but not what.
+## The Problem With AI Coding Agents
 
-For v0.2, you can just store the raw snippet that was used as context in the JSON itself; you can always move to hashes later.
+You've seen them. You've used them. They spit out 500 lines of code in 3 seconds and call it "productivity."
 
-Group escalations in TODO.md:
+But here's what nobody talks about:
 
-Instead of sprinkling many [ESCALATION] blocks inline, maintain a “Escalations” section at the bottom of TODO.md and append there; link back to the original TODO by ID/ref.
+1. **The hallucination problem** — They make things up. Constants that don't exist. APIs that never existed.
+2. **The context trap** — Give them a 10,000 line codebase and watch them get lost.
+3. **The trust gap** — You can't verify what you didn't understand.
+4. **The maintenance nightmare** — "It worked locally" is not a professional outcome.
 
-This prevents TODO.md from becoming noisy when the planner struggles.
+We've been treating AI coding agents like oracles. Asking them to divine solutions from thin air. But that's not how humans code. That's not how *thinking* works.
 
-Tag escalated items in DB:
+**You scope. You plan. You decompose. You execute. You verify. You iterate.**
 
-Add escalated: bool and escalation_reason: str to plan/task records.
+AutomicCoder doesn't skip the steps. It *honors* them.
 
-This gives DirectorAgent and you a clean query like “show me all escalated plans in the last 7 days”.
+---
 
-Wire only director propose:
+## Philosophy: The Atomic Revolution
 
-Reads DB + logs + TODO.md + DirectorAgent.md.
+Chemistry taught us something profound: **the properties of matter emerge from the arrangement of atoms.**
 
-Produces a git diff-style view of changes to TODO.md in the CLI.
+Water isn't hydrogen or oxygen — it's both, in specific proportion, with specific bonds. 
 
-You apply manually (or via a simple --apply flag that just writes the already computed diff).
+Code works the same way. A "feature" isn't a monolith. It's a collection of small, precise, verifiable changes. Each change has:
 
-Postpone:
+- **A target** — *where* does this go? (file + AST node)
+- **An intent** — *what* should happen? (description + expected behavior)  
+- **A sequence** — *when* does this run? (execution order)
+- **A verdict** — *did it work?* (pass/fail/pending)
 
-Log scanning and git heuristics until base flow is stable.
+This is the **Triplet Schema**. The atomic unit of meaningful software change.
 
-Any “auto close TODOs” logic — keep it conservative until you see how AutomicCoder’s execution maps to real progress.
+AutomicCoder doesn't just "write code." It decomposes your TODO.md into atoms. Then it validates each one. Then it integrates. Then it tests. Then it reviews. Then — only then — it commits.
 
-///////////////////////////
+**That's not magic. That's engineering.**
 
-Schema changes
+---
 
-Update AtomicTask with kind, system_action, gate_action.
+## What Makes AutomicCoder Different
 
-Add Pydantic models for plan/task/atomic JSON.
+Most AI coding agents are prompt engines with delusions of grandeur. AutomicCoder is different by design:
 
-Add basic PlanRecord, TaskRecord, AtomicRecord tables or columns in DB to track escalation.
+### 1. Atomic Decomposition
 
-JSON refinement + store
+We don't generate code. We generate *executable units* that can be individually verified, tested, and understood. Each atom is self-contained. Each atom has a clear contract.
 
-Implement R1→R2→R3 as simple functions that:
+### 2. Document-Driven Workflow
 
-Read MDs.
+Forget context windows. Your project knowledge lives in markdown:
 
-Call LLM.
+- `TODO.md` — What needs to be done
+- `Direction.md` — Where the project is going  
+- `DevelopmentGuidance.md` — How to do it right
+- `AutomicTaskTemplate.md` — The atomic blueprint
 
-Write plans/, tasks/, atoms/ JSON.
+The agent reads. The agent writes. The documents evolve. **This is the flywheel.**
 
-Wire caps + escalation writing to TODO.md (without DirectorAgent yet).
+### 3. Human-in-the-Loop
 
-AtomExecutor + system/gate handlers
+We don't trust AI alone. Neither should you.
 
-Implement dispatcher with a minimal set:
+```
+R1 (Scope):    TODO + Direction → Plan JSON   → you approve
+R2 (Expand):   Plan + Guidance → Task JSON   → you approve  
+R3 (Atomize):  Task + Template → Atomic JSON → you approve
+```
 
-llm: call existing coder path.
+Three gates. Three checkpoints. **You stay in control.**
 
-system: git_commit, git_push, crystallize_to_db, update_todo_status.
+### 4. Configurable Pipeline
 
-gate: smoke_test (calls existing smoke) and approval (simple Y/N prompt).
+Every team has different standards. AutomicCoder bends to yours:
 
-Inject the standard tail automatically for atomic JSONs.
+```json
+{
+  "smoke_tests": { "enabled": true },
+  "code_review": { "enabled": true, "fix_severities": ["critical", "medium"] },
+  "git": { "cicd_mode": { "auto_commit": true, "auto_push": true } },
+  "atom_tail": { "inject_smoke_test": true, "inject_review": true }
+}
+```
 
-DirectorAgent (propose only)
+Smoke tests, code review, git commits, database crystallization — configure what matters to you.
 
-Add director.py with:
+---
 
-propose command reading DB + TODO + DirectorAgent.md.
+## Architecture: The Three-Tier Refinement
 
-Shows a diff, no auto-apply.
+```
+┌─────────────────────────────────────────────────────────────┐
+│                      AUTOMICCODER                           │
+├─────────────────────────────────────────────────────────────┤
+│                                                             │
+│   ┌─────────────┐    ┌─────────────┐    ┌─────────────┐    │
+│   │  TODO.md   │───▶│  Planner    │───▶│   Plan JSON │    │
+│   │ +Direction │    │   (R1)     │    │  (scoped)   │    │
+│   └─────────────┘    └─────────────┘    └──────┬──────┘    │
+│                                                 │            │
+│                                                 ▼            │
+│   ┌─────────────┐    ┌─────────────┐    ┌─────────────┐    │
+│   │ Plan JSON   │───▶│  Planner    │───▶│  Task JSON  │    │
+│   │  +Guidance │    │   (R2)     │    │ (expanded)  │    │
+│   └─────────────┘    └─────────────┘    └──────┬──────┘    │
+│                                                 │            │
+│                                                 ▼            │
+│   ┌─────────────┐    ┌─────────────┐    ┌─────────────┐    │
+│   │ Task JSON   │───▶│  Planner    │───▶│ Atomic JSON │    │
+│   │ +Template   │    │   (R3)     │    │ (atomized)  │    │
+│   └─────────────┘    └─────────────┘    └──────┬──────┘    │
+│                                                 │            │
+│                                                 ▼            │
+│   ┌──────────────────────────────────────────────────────┐ │
+│   │                   AtomExecutor                        │ │
+│   │   ┌────────┐   ┌────────┐   ┌────────┐               │ │
+│   │   │  LLM   │   │  Gate  │   │ System │               │ │
+│   │   │ Atoms  │   │ Atoms  │   │ Atoms  │               │ │
+│   │   └────────┘   └────────┘   └────────┘               │ │
+│   └──────────────────────────────────────────────────────┘ │
+│                                                             │
+└─────────────────────────────────────────────────────────────┘
+```
 
-Only then: Discord webhook + tiny HTMX panel for viewing sessions/logs.
+### The Atom Types
+
+| Type | Purpose | Example |
+|------|---------|---------|
+| `llm` | Generate code | "Add authentication to login endpoint" |
+| `gate` | Quality checkpoint | smoke_test, review, approval, escalation |
+| `system` | Infrastructure | git_commit, git_push, crystallize_to_db |
+
+**Every atomic file includes a "tail"** — automatically injected atoms that run after your code:
+- Run smoke tests
+- Trigger code review  
+- Commit to git
+- Update TODO status
+- Crystallize state to database
+
+---
+
+## The DirectorAgent: Autonomous TODO Management
+
+AutomicCoder isn't just a coding agent. It's a *project management* agent.
+
+The **DirectorAgent** reads your entire project state:
+- Database (completed tasks, failed atoms, session history)
+- Git (commits, branches, diffs)
+- Logs (execution traces, thinking patterns)
+- TODO.md (current priorities)
+
+And it *proposes changes*:
+
+```
+automic director propose   # Show diff, require approval
+automic director apply      # CI/CD mode, auto-apply
+```
+
+It can:
+- Add new TODOs based on project gaps
+- Close completed TODOs 
+- Reprioritize existing work
+- Escalate stuck tasks for human attention
+
+**Your TODO.md stays alive. Always current. Always accurate.**
+
+---
+
+## Quick Start
+
+> ⚠️ **Note:** AutomicCoder is still in active development. No pip install yet — run from source.
+
+```bash
+# Clone the universe
+git clone https://github.com/yourusername/AutomicCoder.git
+cd AutomicCoder
+
+# Create your environment
+conda activate macenv
+pip install -e .
+
+# Configure (edit config.json)
+# Set your LLM provider (MiniMax, Claude, OpenAI-compatible)
+# Add your API key to llm.env
+
+# Run — interactive mode
+python -m src.main
+
+# Or run — CLI mode
+python -m src.main run --cicd
+```
+
+### Required Files
+
+Before running, create these in your project root:
+
+```markdown
+# TODO.md
+- [ ] Add user authentication
+- [ ] Implement password reset flow
+
+# Direction.md  
+# (your project vision and principles)
+
+# DevelopmentGuidance.md
+# (coding standards, tech stack, patterns)
+```
+
+---
+
+## Configuration
+
+Everything lives in `config.json`:
+
+```json
+{
+  "provider": {
+    "default": "openai_compat",
+    "openai_compat": {
+      "model": "MiniMax-M2.5",
+      "base_url": "https://api.minimax.io/v1"
+    }
+  },
+  "refinement_limits": {
+    "max_plans_per_todo": 3,
+    "max_tasks_per_plan": 3,
+    "max_atoms_per_task": 20
+  },
+  "atom_tail": {
+    "inject_smoke_test": true,
+    "inject_review": true,
+    "inject_git_commit": true,
+    "inject_crystallize_to_db": true
+  }
+}
+```
+
+---
+
+## Commands
+
+| Command | Description |
+|---------|-------------|
+| `automic` | Interactive menu (default) |
+| `automic run` | Full pipeline: refine → execute |
+| `automic run --cicd` | CI/CD mode (auto-approve) |
+| `automic status` | Show all TODOs and atom states |
+| `automic artifacts` | List JSON artifacts |
+| `automic logs` | Tail session logs |
+| `automic web` | Start session viewer web UI |
+| `automic director propose` | Director: propose TODO changes |
+| `automic director apply` | Director: apply changes (CI/CD) |
+
+---
+
+## The Vision
+
+We started with a simple premise: **what if AI coding agents respected the engineering process?**
+
+Not by limiting AI. By *structuring* it.
+
+AutomicCoder is built on the belief that:
+- Decomposition is intelligence
+- Verification is trust  
+- Configuration is respect for diverse workflows
+- Documents are the source of truth, not memory
+- Humans remain in control
+
+The future isn't about AI replacing developers. It's about AI *augmenting* developers — by handling the mechanical, verifying the critical, and surfacing the important.
+
+**AutomicCoder is that future. One atom at a time.**
+
+---
+
+## Contributing
+
+This is a young project with big ambitions. 
+
+- Found a bug? Open an issue.
+- Have an idea? Start a discussion.
+- Want to contribute? PRs welcome.
+
+---
+
+## License
+
+MIT. Use it. Break it. Make it better.
+
+---
+
+<p align="center">
+  <em>"The universe is under no obligation to make sense to you."</em><br>
+  <strong>— Neil deGrasse Tyson</strong>
+</p>
+
+<p align="center">
+  <em>"But your codebase? That's on you."</em><br>
+  <strong>— AutomicCoder</strong>
+</p>
