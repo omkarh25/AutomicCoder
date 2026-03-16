@@ -1,0 +1,56 @@
+{
+  "input_files": {
+    "todo": "TODO.md",
+    "direction": "Director/Direction.md",
+    "guidance": "Director/Development/DevelopmentGuidance.md"
+  },
+  "provider": {
+    "default": "openai_compat",
+    "openai_compat": {
+      "base_url": "https://api.minimax.io/v1",
+      "api_key_env": "MINIMAX_API_KEY",
+      "model": "MiniMax-M2.5",
+      "reasoning_split": true
+    },
+    "anthropic": {
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "model": "claude-sonnet-4-5",
+      "extended_thinking": true
+    }
+  },
+  "smoke_tests": {
+    "enabled": true,
+    "command": "pytest tests/smoke/ -x -q",
+    "timeout_seconds": 120
+  },
+  "code_review": {
+    "enabled": true,
+    "fix_severities": ["critical", "medium"],
+    "max_fix_cycles": 2
+  },
+  "git": {
+    "cicd_mode": {
+      "auto_branch": true,
+      "branch_prefix": "automic/",
+      "auto_commit": true,
+      "commit_message_template": "automic: {task_id} - {description}",
+      "auto_push": true,
+      "push_remote": "origin",
+      "require_clean_tree": true,
+      "create_pr": false
+    },
+    "manual_mode": {
+      "auto_commit": false,
+      "auto_push": false
+    }
+  },
+  "logging": {
+    "log_dir": "logs",
+    "verbose": true,
+    "log_thinking_traces": true,
+    "log_tool_calls": true
+  },
+  "db": {
+    "path": "db/tasks.db"
+  }
+}

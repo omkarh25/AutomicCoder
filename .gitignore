@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+*.egg
+dist/
+build/
+.eggs/
+
+# AutomicCoder runtime
+db/tasks.db
+logs/
+output/
+llm.env
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Environment
+.env
+*.env
+!config.json
+
+# Testing
+.pytest_cache/
+htmlcov/
+.coverage
