@@ -15,6 +15,12 @@ logs/
 output/
 llm.env
 
+# JSON working directories (contain runtime artifacts)
+plans/*.json
+tasks/*.json
+atoms/*.json
+archive/
+
 # IDE
 .vscode/
 .idea/

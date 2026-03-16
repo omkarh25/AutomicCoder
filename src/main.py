@@ -1,10 +1,20 @@
 """
 Main CLI entrypoint for AutomicCoder.
 
-3-Refinement Cycle:
-  R1 (SCOPE):   TODO.md + Direction.md → LLM → scoped plan → user approval
-  R2 (ATOMIZE): Approved plan + DevelopmentGuidance.md → LLM → atomic tasks → user approval
-  R3 (CODE+REVIEW): Code atoms → smoke test → LLM review → fix atoms → retest
+3-Tier Refinement Cycle (NEW):
+  R1 (SCOPE):   TODO.md + Direction.md → PlanFile JSON   → user approval
+  R2 (EXPAND):  Plan + Guidance.md     → TaskFile JSON   → user approval
+  R3 (ATOMIZE): Task + Template.md     → AtomicFile JSON (with tail atoms)
+
+Execution:
+  AtomicFile → AtomExecutor dispatches each atom by kind:
+    kind='llm'    → coder.py
+    kind='gate'   → gate_atoms.py (smoke_test, review, approval, escalation)
+    kind='system'  → system_atoms.py (git_commit, crystallize_to_db, etc.)
+
+DirectorAgent:
+  automic director propose  — show proposed TODO.md changes
+  automic director apply    — write changes directly (CI/CD)
 
 Two modes:
   1. Interactive menu (default: `automic`)
@@ -53,6 +63,12 @@ app = typer.Typer(
     invoke_without_command=True,
 )
 
+# Director subcommand group
+director_app = typer.Typer(
+    help="DirectorAgent — autonomous TODO.md management",
+)
+app.add_typer(director_app, name="director")
+
 
 # ─── Helper: Create Provider from Config ─────────────────────────────────
 
@@ -79,6 +95,25 @@ def _create_provider(config: AutomicConfig):
         )
     else:
         raise ValueError(f"Unknown provider: {provider_name}")
+
+
+# ─── Helper: Create JSONStore + Ladder from Config ───────────────────────
+
+def _create_store(config: AutomicConfig):
+    """Create a JSONStore from config."""
+    from src.json_store import JSONStore
+    return JSONStore(
+        plans_dir=config.json_store.plans_dir,
+        tasks_dir=config.json_store.tasks_dir,
+        atoms_dir=config.json_store.atoms_dir,
+        archive_dir=config.json_store.archive_dir,
+    )
+
+
+def _create_ladder(config: AutomicConfig, store):
+    """Create an EscalationLadder from config."""
+    from src.escalation import EscalationLadder
+    return EscalationLadder(config, store)
 
 
 # ─── Display: Scoped Plan ───────────────────────────────────────────────
@@ -160,11 +195,185 @@ def _show_review_result(review: dict) -> None:
     ))
 
 
-# ─── Refinement 1+2: Create Plan (Interactive) ──────────────────────────
+# ─── NEW: Full 3-Tier Refinement Pipeline (Interactive) ─────────────────
+
+async def _do_full_refinement_interactive(config: AutomicConfig, alog: AutomicLogger) -> None:
+    """
+    Interactive 3-tier refinement: R1 → R2 → R3 with approval at each step.
+
+    Uses the new RefinementEngine + JSONStore + EscalationLadder.
+    Writes JSON files at each level immediately after approval.
+    """
+    from src.refinement import RefinementEngine
+    from src.schemas import PlanStatus
+
+    provider = _create_provider(config)
+    store = _create_store(config)
+    ladder = _create_ladder(config, store)
+    engine = RefinementEngine(provider, config, store, ladder)
+
+    alog.info("Provider: %s / %s", provider.get_provider_name(), provider.get_model_name())
+
+    # Read TODO.md for context
+    todo_path = Path(config.input_files.todo)
+    if not todo_path.exists():
+        show_error("TODO.md not found")
+        return
+    todo_text = todo_path.read_text(encoding="utf-8")
+
+    # ─── R1: SCOPE ──────────────────────────────────────────────
+    show_info("Refinement 1: Scoping TODO items against project direction...")
+
+    plan = await engine.refine_to_plan(todo_text)
+    if not plan:
+        show_error("R1 failed or escalated — check TODO.md for escalation entries")
+        return
+
+    # Display plan for approval
+    plan_dict = plan.model_dump()
+    _show_scoped_plan(plan_dict)
+
+    if not confirm_action("Approve this scoped plan?"):
+        show_info("Plan rejected. Edit TODO.md and try again.")
+        store.update_plan_status(plan.id, PlanStatus.failed)
+        return
+
+    show_success(f"Plan approved ✓ ({plan.id})")
+
+    # ─── R2: EXPAND ─────────────────────────────────────────────
+    show_info("Refinement 2: Expanding plan into concrete tasks...")
+
+    task = await engine.refine_to_task(plan)
+    if not task:
+        show_error("R2 failed or escalated")
+        return
+
+    # Display task summary
+    show_info(f"Generated {len(task.tasks)} tasks:")
+    for i, t in enumerate(task.tasks, 1):
+        show_info(f"  {i}. {t.summary} ({', '.join(t.files)})")
+
+    if not confirm_action(f"Approve {len(task.tasks)} tasks?"):
+        show_info("Tasks rejected.")
+        store.update_task_status(task.id, PlanStatus.failed)
+        return
+
+    show_success(f"Tasks approved ✓ ({task.id})")
+
+    # ─── R3: ATOMIZE ────────────────────────────────────────────
+    show_info("Refinement 3: Decomposing into atomic tasks with tail atoms...")
+
+    atomic = await engine.refine_to_atomic(task)
+    if not atomic:
+        show_error("R3 failed or escalated")
+        return
+
+    # Show atom plan
+    llm_count = sum(1 for a in atomic.atoms if a.kind.value == "llm")
+    gate_count = sum(1 for a in atomic.atoms if a.kind.value == "gate")
+    sys_count = sum(1 for a in atomic.atoms if a.kind.value == "system")
+
+    show_success(
+        f"Generated {len(atomic.atoms)} atoms "
+        f"({llm_count} LLM + {gate_count} gates + {sys_count} system)"
+    )
+    show_atom_plan(atomic.atoms)
+
+    if not confirm_action(f"Approve {len(atomic.atoms)} atoms and start execution?"):
+        show_info("Atoms rejected.")
+        store.update_atomic_status(atomic.id, PlanStatus.failed)
+        return
+
+    show_success(f"Atomic file approved ✓ ({atomic.id})")
+    show_info("Now select option 2 to execute, or atoms are ready in atoms/ directory.")
+    alog.info(
+        "Full refinement complete: plan=%s, task=%s, atomic=%s, atoms=%d",
+        plan.id, task.id, atomic.id, len(atomic.atoms),
+    )
+
+
+# ─── NEW: Execute Atomic File (Interactive) ─────────────────────────────
+
+async def _do_execute_interactive(config: AutomicConfig, alog: AutomicLogger) -> None:
+    """
+    Execute the most recent active atomic file using the AtomExecutor.
+
+    Dispatches each atom by kind (LLM/system/gate) and displays results.
+    """
+    from src.executor import AtomExecutor
+    from src.schemas import PlanStatus
+
+    store = _create_store(config)
+
+    # Find active atomic files
+    active_atomics = store.list_atomics(status=PlanStatus.active)
+    if not active_atomics:
+        show_warning("No active atomic files. Create a plan first (option 1).")
+        return
+
+    latest = active_atomics[-1]
+    llm_count = sum(1 for a in latest.atoms if a.kind.value == "llm")
+    gate_count = sum(1 for a in latest.atoms if a.kind.value == "gate")
+    sys_count = sum(1 for a in latest.atoms if a.kind.value == "system")
+
+    show_info(
+        f"Found atomic file: {latest.id} "
+        f"({llm_count} LLM + {gate_count} gates + {sys_count} system atoms)"
+    )
+    show_atom_plan(latest.atoms)
+
+    if not confirm_action(f"Execute {len(latest.atoms)} atoms?"):
+        show_info("Cancelled.")
+        return
+
+    provider = _create_provider(config)
+    executor = AtomExecutor(provider, config, store, is_cicd=False)
+
+    # Create session
+    session_id = str(uuid.uuid4())
+    db = AutomicDB(config.db.path)
+    await db.initialize()
+    await db.insert_session(
+        session_id=session_id,
+        mode="manual",
+        provider=provider.get_provider_name(),
+        model=provider.get_model_name(),
+        log_path=alog.get_log_path(),
+        atomic_file_id=latest.id,
+    )
+
+    # Execute
+    show_info("Starting execution...")
+    alog.info("Executing atomic file: %s (session=%s)", latest.id, session_id)
+
+    result = await executor.execute_atomic_file(latest)
+
+    # Update DB
+    passed = sum(1 for a in result.atoms if a.verdict == "pass")
+    failed = sum(1 for a in result.atoms if a.verdict == "fail")
+    skipped = sum(1 for a in result.atoms if a.verdict == "skipped")
+    status = result.status.value
+
+    await db.update_session_result(session_id, status, passed, failed, skipped)
+    await db.close()
+
+    show_session_summary(
+        session_id=session_id,
+        status=status,
+        atoms_passed=passed,
+        atoms_failed=failed,
+        provider=provider.get_provider_name(),
+        model=provider.get_model_name(),
+    )
+    alog.info("Execution complete: status=%s, passed=%d, failed=%d, skipped=%d",
+              status, passed, failed, skipped)
+
+
+# ─── LEGACY: Create Plan + Code (for backward compat) ───────────────────
 
 async def _do_create_plan_interactive(config: AutomicConfig, alog: AutomicLogger) -> None:
     """
-    Interactive plan creation with 2-phase refinement.
+    Legacy interactive plan creation with 2-phase refinement.
 
     R1: Scope (TODO + Direction → LLM → scoped plan → user approves)
     R2: Atomize (Approved plan + Guidance → LLM → atomic tasks → user approves)
@@ -172,7 +381,6 @@ async def _do_create_plan_interactive(config: AutomicConfig, alog: AutomicLogger
     provider = _create_provider(config)
     alog.info("Provider: %s / %s", provider.get_provider_name(), provider.get_model_name())
 
-    # ─── REFINEMENT 1: SCOPE ────────────────────────────────────────
     show_info("Refinement 1: Scoping TODO items against project direction...")
 
     scoped = await scope_plan(
@@ -193,7 +401,6 @@ async def _do_create_plan_interactive(config: AutomicConfig, alog: AutomicLogger
 
     show_success("Scoped plan approved ✓")
 
-    # ─── REFINEMENT 2: ATOMIZE ──────────────────────────────────────
     show_info("Refinement 2: Decomposing into atomic tasks...")
 
     plan = await atomize_plan(
@@ -215,7 +422,6 @@ async def _do_create_plan_interactive(config: AutomicConfig, alog: AutomicLogger
 
     show_success("Atomic tasks approved ✓")
 
-    # ─── Save to DB ─────────────────────────────────────────────────
     db = AutomicDB(config.db.path)
     await db.initialize()
 
@@ -243,200 +449,15 @@ async def _do_create_plan_interactive(config: AutomicConfig, alog: AutomicLogger
             file_target=file_target,
             ast_node_id=ast_node_id,
             node_type=node_type,
-            task_type=atom.intent.type.value,
-            description=atom.intent.description,
-            expected_behaviour=atom.intent.expected_behaviour,
+            task_type=atom.intent.type.value if atom.intent else "spec",
+            description=atom.intent.description if atom.intent else "",
+            expected_behaviour=atom.intent.expected_behaviour if atom.intent else "",
         )
 
     await db.close()
     show_success(f"Plan saved (session: {session_id[:12]}..., {len(plan.atoms)} atoms)")
-    show_info("Now select option 2 to start coding.")
+    show_info("Now select option 3 to start coding.")
     alog.info("Plan saved: session=%s, atoms=%d", session_id, len(plan.atoms))
-
-
-# ─── Refinement 3: Code + Review Cycle (Interactive) ────────────────────
-
-async def _do_start_coding_interactive(config: AutomicConfig, alog: AutomicLogger) -> None:
-    """
-    Interactive coding with review cycle.
-
-    R3: Code atoms → smoke test → LLM review → fix atoms → retest
-    """
-    db = AutomicDB(config.db.path)
-    await db.initialize()
-
-    # Find the most recent session with pending atoms
-    sessions = await db.get_all_sessions()
-    if not sessions:
-        show_warning("No plans found. Create a plan first (option 1).")
-        await db.close()
-        return
-
-    latest_session = sessions[0]
-    session_id = latest_session["id"]
-    atoms_data = await db.get_atoms_for_session(session_id)
-
-    pending_atoms = [a for a in atoms_data if a["verdict"] == "pending"]
-    if not pending_atoms:
-        show_warning(f"No pending atoms in session {session_id[:12]}...")
-        await db.close()
-        return
-
-    show_info(f"Found {len(pending_atoms)} pending atoms in session {session_id[:12]}...")
-
-    # Reconstruct AtomicTask objects
-    from src.schemas import AtomicTask, ASTTarget, TaskIntent, TaskType
-
-    atoms = []
-    for a in pending_atoms:
-        try:
-            atom = AtomicTask(
-                id=a["id"],
-                todo_id=a["todo_id"],
-                order=a["order_idx"],
-                targets=[ASTTarget(
-                    file=a["file_target"],
-                    ast_node_id=a["ast_node_id"] or "Module::unknown",
-                    node_type=a["node_type"] or "Module",
-                )],
-                intent=TaskIntent(
-                    type=TaskType(a["task_type"]),
-                    description=a["description"] or "",
-                    expected_behaviour=a["expected_behaviour"] or "",
-                ),
-            )
-            atoms.append(atom)
-        except Exception as e:
-            logger.error("Failed to reconstruct atom %s: %s", a.get("id"), e)
-
-    if not atoms:
-        show_error("Failed to reconstruct any atoms.")
-        await db.close()
-        return
-
-    show_atom_plan(atoms)
-    if not confirm_action(f"Start coding {len(atoms)} atoms?"):
-        show_info("Cancelled.")
-        await db.close()
-        return
-
-    provider = _create_provider(config)
-    max_fix_cycles = config.code_review.max_fix_cycles
-    fix_severities = config.code_review.fix_severities
-
-    # ─── CODE PHASE ─────────────────────────────────────────────────
-    show_info("Refinement 3: Coding...")
-    alog.info("Starting coding: session=%s, atoms=%d", session_id, len(atoms))
-
-    coded_atoms = await code_all_atoms(
-        provider=provider,
-        atoms=atoms,
-        verbose=config.logging.verbose,
-    )
-
-    # Collect all generated file paths
-    file_paths = list(set(
-        a.targets[0].file for a in coded_atoms
-        if a.targets and a.verdict == "pass"
-    ))
-
-    # ─── SMOKE TEST #1 ──────────────────────────────────────────────
-    if config.smoke_tests.enabled and file_paths:
-        show_info("Running smoke tests...")
-        for fp in file_paths:
-            result = await run_python_verify(fp)
-            if result.passed:
-                show_success(f"Syntax OK: {fp}")
-            else:
-                show_error(f"Syntax FAIL: {fp} — {result.output[:100]}")
-
-    # ─── CODE REVIEW ────────────────────────────────────────────────
-    if config.code_review.enabled and file_paths:
-        for cycle in range(max_fix_cycles):
-            show_info(f"Code review cycle {cycle + 1}/{max_fix_cycles}...")
-
-            review_result, fix_atoms = await review_code(
-                provider=provider,
-                file_paths=file_paths,
-                atoms=coded_atoms,
-                fix_severities=fix_severities,
-            )
-
-            _show_review_result(review_result)
-
-            if not fix_atoms:
-                show_success("Code review passed — no fixes needed ✅")
-                break
-
-            show_warning(f"Review found {len(fix_atoms)} issues to fix")
-            show_atom_plan(fix_atoms)
-
-            if not confirm_action(f"Apply {len(fix_atoms)} fix atoms?"):
-                show_info("Skipping fixes.")
-                break
-
-            # Code the fix atoms
-            show_info(f"Coding {len(fix_atoms)} fix atoms...")
-            fix_results = await code_all_atoms(
-                provider=provider,
-                atoms=fix_atoms,
-                verbose=config.logging.verbose,
-            )
-            coded_atoms.extend(fix_results)
-
-            # Store fix atoms in DB
-            for fa in fix_results:
-                file_target = fa.targets[0].file if fa.targets else "unknown"
-                ast_node_id = fa.targets[0].ast_node_id if fa.targets else "unknown"
-                node_type = fa.targets[0].node_type if fa.targets else "Module"
-                await db.insert_atomic_task(
-                    task_id=fa.id,
-                    todo_id=fa.todo_id,
-                    session_id=session_id,
-                    order_idx=fa.order,
-                    file_target=file_target,
-                    ast_node_id=ast_node_id,
-                    node_type=node_type,
-                    task_type=fa.intent.type.value,
-                    description=fa.intent.description,
-                    expected_behaviour=fa.intent.expected_behaviour,
-                )
-                await db.update_atom_verdict(fa.id, fa.verdict, fa.verdict_reason)
-
-            # Smoke test again after fixes
-            if config.smoke_tests.enabled:
-                show_info("Re-running smoke tests after fixes...")
-                for fp in file_paths:
-                    result = await run_python_verify(fp)
-                    if result.passed:
-                        show_success(f"Syntax OK: {fp}")
-                    else:
-                        show_error(f"Syntax FAIL: {fp}")
-        else:
-            show_warning(f"Max fix cycles ({max_fix_cycles}) reached")
-
-    # ─── UPDATE DB WITH RESULTS ─────────────────────────────────────
-    passed = sum(1 for a in coded_atoms if a.verdict == "pass")
-    failed = sum(1 for a in coded_atoms if a.verdict == "fail")
-
-    for atom in coded_atoms:
-        await db.update_atom_verdict(atom.id, atom.verdict, atom.verdict_reason)
-        if atom.diff:
-            await db.update_atom_diff(atom.id, atom.diff)
-
-    status = "success" if failed == 0 else "partial" if passed > 0 else "failed"
-    await db.update_session_result(session_id, status, passed, failed)
-    await db.close()
-
-    show_session_summary(
-        session_id=session_id,
-        status=status,
-        atoms_passed=passed,
-        atoms_failed=failed,
-        provider=provider.get_provider_name(),
-        model=provider.get_model_name(),
-    )
-    alog.info("Coding complete: status=%s, passed=%d, failed=%d", status, passed, failed)
 
 
 # ─── View Sessions ──────────────────────────────────────────────────────
@@ -452,6 +473,41 @@ async def _do_view_sessions(config: AutomicConfig) -> None:
     await db.close()
 
 
+# ─── View JSON Artifacts ────────────────────────────────────────────────
+
+async def _do_view_artifacts(config: AutomicConfig) -> None:
+    """Display current JSON artifacts (plans, tasks, atoms)."""
+    store = _create_store(config)
+
+    plans = store.list_plans()
+    tasks = store.list_tasks()
+    atomics = store.list_atomics()
+
+    show_info(f"Plans:  {len(plans)} files in {config.json_store.plans_dir}/")
+    for p in plans:
+        status_icon = {"active": "🟢", "completed": "✅", "failed": "❌", "escalated": "⚠️"}.get(
+            p.status.value, "❓"
+        )
+        show_info(f"  {status_icon} {p.id}: {p.title}")
+
+    show_info(f"Tasks:  {len(tasks)} files in {config.json_store.tasks_dir}/")
+    for t in tasks:
+        status_icon = {"active": "🟢", "completed": "✅", "failed": "❌", "escalated": "⚠️"}.get(
+            t.status.value, "❓"
+        )
+        show_info(f"  {status_icon} {t.id}: {t.summary}")
+
+    show_info(f"Atoms:  {len(atomics)} files in {config.json_store.atoms_dir}/")
+    for a in atomics:
+        llm = sum(1 for at in a.atoms if at.kind.value == "llm")
+        gate = sum(1 for at in a.atoms if at.kind.value == "gate")
+        sys = sum(1 for at in a.atoms if at.kind.value == "system")
+        status_icon = {"active": "🟢", "completed": "✅", "failed": "❌", "escalated": "⚠️"}.get(
+            a.status.value, "❓"
+        )
+        show_info(f"  {status_icon} {a.id}: {llm} LLM + {gate} gates + {sys} system")
+
+
 # ─── Config Submenus ────────────────────────────────────────────────────
 
 def _config_menu(config: AutomicConfig) -> AutomicConfig:
@@ -461,6 +517,9 @@ def _config_menu(config: AutomicConfig) -> AutomicConfig:
         model = getattr(getattr(config.provider, config.provider.default), "model", "unknown")
         show_current_config_value("Model", model)
         show_current_config_value("Verbose", str(config.logging.verbose))
+        show_current_config_value("Max plans/todo", str(config.refinement_limits.max_plans_per_todo))
+        show_current_config_value("Max tasks/plan", str(config.refinement_limits.max_tasks_per_plan))
+        show_current_config_value("Director", "enabled" if config.director.enabled else "disabled")
 
         choice = show_menu("Configuration", {
             "1": "Model",
@@ -468,6 +527,8 @@ def _config_menu(config: AutomicConfig) -> AutomicConfig:
             "3": "Verbose",
             "4": "Git",
             "5": "Code Review",
+            "6": "Refinement Limits",
+            "7": "Director Agent",
         }, back_label="Back")
 
         if choice == "0":
@@ -483,6 +544,10 @@ def _config_menu(config: AutomicConfig) -> AutomicConfig:
             _git_menu(config)
         elif choice == "5":
             _review_menu(config)
+        elif choice == "6":
+            _limits_menu(config)
+        elif choice == "7":
+            _director_menu(config)
 
     return config
 
@@ -540,10 +605,42 @@ def _review_menu(config: AutomicConfig) -> None:
     show_info("Review configuration editing — coming in a future iteration.")
 
 
+def _limits_menu(config: AutomicConfig) -> None:
+    """Handle the refinement limits submenu."""
+    show_current_config_value("Max plans/todo", str(config.refinement_limits.max_plans_per_todo))
+    show_current_config_value("Max tasks/plan", str(config.refinement_limits.max_tasks_per_plan))
+    show_current_config_value("Max atoms/task", str(config.refinement_limits.max_atoms_per_task))
+    show_current_config_value("Max fix depth", str(config.refinement_limits.max_fix_depth))
+    show_info("Limits editing — coming in a future iteration.")
+
+
+def _director_menu(config: AutomicConfig) -> None:
+    """Handle the DirectorAgent configuration submenu."""
+    show_current_config_value("Director enabled", str(config.director.enabled))
+    show_current_config_value("Strategy file", config.director.strategy_file)
+    show_current_config_value("Max new TODOs", str(config.director.max_new_todos_per_run))
+    show_current_config_value("May close TODOs", str(config.director.may_close_todos))
+    show_current_config_value("Require approval", str(config.director.require_manual_approval))
+
+    choice = show_menu("Director Config", {
+        "1": "Toggle enabled",
+        "2": "Toggle require approval",
+    }, back_label="Back")
+
+    if choice == "1":
+        config.director.enabled = not config.director.enabled
+        show_success(f"Director {'enabled' if config.director.enabled else 'disabled'}")
+        save_config(config)
+    elif choice == "2":
+        config.director.require_manual_approval = not config.director.require_manual_approval
+        show_success(f"Approval required: {config.director.require_manual_approval}")
+        save_config(config)
+
+
 # ─── Interactive Menu Loop ───────────────────────────────────────────────
 
 def _interactive_menu() -> None:
-    """Run the interactive menu loop with 3-refinement cycle."""
+    """Run the interactive menu loop with 3-tier refinement."""
     config = load_config()
     alog = AutomicLogger(config.logging.log_dir, config.logging.verbose)
 
@@ -551,10 +648,13 @@ def _interactive_menu() -> None:
 
     while True:
         choice = show_menu("Main Menu", {
-            "1": "Create Plan from TODO.md (Scope → Atomize)",
-            "2": "Start Coding (Code → Test → Review)",
-            "3": "See Past Coding Sessions",
-            "4": "Check Task Status",
+            "1": "Create Plan (3-Tier: Scope → Expand → Atomize)",
+            "2": "Execute Atoms (LLM → Gates → System)",
+            "3": "Legacy: Create Plan (2-phase)",
+            "4": "View JSON Artifacts (plans/tasks/atoms)",
+            "5": "View Past Sessions",
+            "6": "Check Task Status",
+            "7": "Director Agent",
             "9": "Config",
         })
 
@@ -563,13 +663,19 @@ def _interactive_menu() -> None:
             alog.rotate()
             break
         elif choice == "1":
-            asyncio.run(_do_create_plan_interactive(config, alog))
+            asyncio.run(_do_full_refinement_interactive(config, alog))
         elif choice == "2":
-            asyncio.run(_do_start_coding_interactive(config, alog))
+            asyncio.run(_do_execute_interactive(config, alog))
         elif choice == "3":
-            asyncio.run(_do_view_sessions(config))
+            asyncio.run(_do_create_plan_interactive(config, alog))
         elif choice == "4":
+            asyncio.run(_do_view_artifacts(config))
+        elif choice == "5":
+            asyncio.run(_do_view_sessions(config))
+        elif choice == "6":
             asyncio.run(_do_status(config))
+        elif choice == "7":
+            asyncio.run(_do_director_interactive(config, alog))
         elif choice == "9":
             config = _config_menu(config)
 
@@ -588,6 +694,33 @@ async def _do_status(config: AutomicConfig) -> None:
         atoms = await db.get_atoms_for_todo(todo["id"])
         show_atom_plan(atoms)
     await db.close()
+
+
+async def _do_director_interactive(config: AutomicConfig, alog: AutomicLogger) -> None:
+    """Run DirectorAgent in interactive propose mode."""
+    from src.director import DirectorAgent
+
+    if not config.director.enabled:
+        show_warning("DirectorAgent is disabled. Enable in Config > Director Agent.")
+        return
+
+    provider = _create_provider(config)
+    director = DirectorAgent(provider, config)
+
+    show_info("DirectorAgent analyzing project state...")
+    changes = await director.analyze()
+
+    director.show_proposed_changes(changes)
+
+    if changes.get("additions") or changes.get("closures") or changes.get("reprioritizations"):
+        if confirm_action("Apply these changes to TODO.md?"):
+            director.apply_changes(changes)
+            show_success("Changes applied to TODO.md")
+            alog.info("DirectorAgent applied changes to TODO.md")
+        else:
+            show_info("Changes discarded.")
+    else:
+        show_info("No changes proposed.")
 
 
 # ─── Typer Commands ──────────────────────────────────────────────────────
@@ -615,7 +748,7 @@ def run(
     dry_run: bool = typer.Option(False, "--dry-run", help="Plan only, no coding"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show thinking traces"),
 ) -> None:
-    """Run the full 3-refinement pipeline: scope → atomize → code → review."""
+    """Run the full 3-tier refinement + execution pipeline."""
     config = load_config()
 
     # Apply CLI overrides
@@ -629,9 +762,9 @@ def run(
     if verbose:
         config.logging.verbose = True
     if no_review:
-        config.code_review.enabled = False
+        config.atom_tail.inject_review = False
     if no_tests:
-        config.smoke_tests.enabled = False
+        config.atom_tail.inject_smoke_test = False
 
     alog = AutomicLogger(config.logging.log_dir, config.logging.verbose)
     show_banner()
@@ -641,78 +774,57 @@ def run(
     show_info(f"Mode: {mode_str} | Provider: {config.provider.default} | Model: {model_name}")
 
     async def _run_pipeline():
+        from src.refinement import RefinementEngine
+        from src.executor import AtomExecutor
+
         llm = _create_provider(config)
+        store = _create_store(config)
+        ladder = _create_ladder(config, store)
+        engine = RefinementEngine(llm, config, store, ladder)
 
-        # R1+R2: Plan
-        show_info("Phase 1: Planning (Scope + Atomize)...")
-        plan = await create_plan(
-            provider=llm,
-            todo_path=config.input_files.todo,
-            direction_path=config.input_files.direction,
-            guidance_path=config.input_files.guidance,
-        )
+        # Read TODO
+        todo_path = Path(config.input_files.todo)
+        todo_text = todo_path.read_text(encoding="utf-8") if todo_path.exists() else ""
 
-        if not plan.atoms:
-            show_error("No atoms generated.")
+        # Full refinement
+        show_info("Phase 1: Refinement (R1 → R2 → R3)...")
+        atomic = await engine.full_refinement(todo_text)
+
+        if not atomic:
+            show_error("Refinement failed or escalated.")
             return
 
-        show_success(f"Generated {len(plan.atoms)} atomic tasks")
-        show_atom_plan(plan.atoms)
-
-        # Save plan to DB
-        db = AutomicDB(config.db.path)
-        await db.initialize()
-        await db.insert_session(plan.session_id, "cicd" if cicd else "manual",
-                                 llm.get_provider_name(), llm.get_model_name(), alog.get_log_path())
-        await db.insert_todo(plan.todo_id, "TODO.md tasks", config.input_files.todo)
-        for atom in plan.atoms:
-            ft = atom.targets[0].file if atom.targets else "unknown"
-            ani = atom.targets[0].ast_node_id if atom.targets else "unknown"
-            nt = atom.targets[0].node_type if atom.targets else "Module"
-            await db.insert_atomic_task(atom.id, plan.todo_id, plan.session_id,
-                                         atom.order, ft, ani, nt, atom.intent.type.value,
-                                         atom.intent.description, atom.intent.expected_behaviour)
+        show_success(f"Generated {len(atomic.atoms)} atoms")
+        show_atom_plan(atomic.atoms)
 
         if dry_run:
-            show_info("Dry run — stopping after plan phase.")
-            await db.close()
+            show_info("Dry run — stopping after refinement.")
             return
 
-        # R3: Code + Review
-        show_info("Phase 2: Coding...")
-        coded = await code_all_atoms(llm, plan.atoms, config.logging.verbose)
+        # Execute
+        show_info("Phase 2: Execution...")
+        executor = AtomExecutor(llm, config, store, is_cicd=cicd)
 
-        file_paths = list(set(a.targets[0].file for a in coded if a.targets and a.verdict == "pass"))
+        session_id = str(uuid.uuid4())
+        db = AutomicDB(config.db.path)
+        await db.initialize()
+        await db.insert_session(
+            session_id, "cicd" if cicd else "manual",
+            llm.get_provider_name(), llm.get_model_name(),
+            alog.get_log_path(), atomic_file_id=atomic.id,
+        )
 
-        # Smoke test
-        if config.smoke_tests.enabled:
-            for fp in file_paths:
-                res = await run_python_verify(fp)
-                show_success(f"Syntax OK: {fp}") if res.passed else show_error(f"Syntax FAIL: {fp}")
+        result = await executor.execute_atomic_file(atomic)
 
-        # Code review + fix cycle
-        if config.code_review.enabled and file_paths:
-            for cycle in range(config.code_review.max_fix_cycles):
-                review_result, fix_atoms = await review_code(llm, file_paths, coded, config.code_review.fix_severities)
-                _show_review_result(review_result)
-                if not fix_atoms:
-                    break
-                show_info(f"Applying {len(fix_atoms)} fixes (cycle {cycle+1})...")
-                fixes = await code_all_atoms(llm, fix_atoms, config.logging.verbose)
-                coded.extend(fixes)
+        passed = sum(1 for a in result.atoms if a.verdict == "pass")
+        failed = sum(1 for a in result.atoms if a.verdict == "fail")
+        skipped = sum(1 for a in result.atoms if a.verdict == "skipped")
+        status = result.status.value
 
-        # Update DB
-        passed = sum(1 for a in coded if a.verdict == "pass")
-        failed = sum(1 for a in coded if a.verdict == "fail")
-        for a in coded:
-            await db.update_atom_verdict(a.id, a.verdict, a.verdict_reason)
-            if a.diff:
-                await db.update_atom_diff(a.id, a.diff)
-        status = "success" if failed == 0 else "partial" if passed > 0 else "failed"
-        await db.update_session_result(plan.session_id, status, passed, failed)
+        await db.update_session_result(session_id, status, passed, failed, skipped)
         await db.close()
 
-        show_session_summary(plan.session_id, status, passed, failed,
+        show_session_summary(session_id, status, passed, failed,
                               llm.get_provider_name(), llm.get_model_name())
 
     asyncio.run(_run_pipeline())
@@ -724,6 +836,13 @@ def status() -> None:
     """Show all TODOs and their atomic task states from the DB."""
     config = load_config()
     asyncio.run(_do_status(config))
+
+
+@app.command()
+def artifacts() -> None:
+    """Show current JSON artifacts (plans, tasks, atomic files)."""
+    config = load_config()
+    asyncio.run(_do_view_artifacts(config))
 
 
 @app.command()
@@ -748,6 +867,60 @@ def config_show() -> None:
         console.print(Syntax(json.dumps(data, indent=2), "json", theme="monokai"))
     else:
         show_warning("config.json not found.")
+
+
+# ─── Director Subcommands ───────────────────────────────────────────────
+
+@director_app.command("propose")
+def director_propose() -> None:
+    """Analyze project and propose TODO.md changes (requires approval)."""
+    config = load_config()
+    if not config.director.enabled:
+        show_warning("DirectorAgent is disabled. Set director.enabled=true in config.json")
+        return
+
+    async def _propose():
+        from src.director import DirectorAgent
+        provider = _create_provider(config)
+        director = DirectorAgent(provider, config)
+        changes = await director.analyze()
+        director.show_proposed_changes(changes)
+
+        if changes.get("additions") or changes.get("closures") or changes.get("reprioritizations"):
+            if confirm_action("Apply these changes?"):
+                director.apply_changes(changes)
+                show_success("Applied changes to TODO.md")
+            else:
+                show_info("Discarded.")
+
+    asyncio.run(_propose())
+
+
+@director_app.command("apply")
+def director_apply() -> None:
+    """Analyze project and apply TODO.md changes directly (for CI/CD)."""
+    config = load_config()
+    if not config.director.enabled:
+        show_warning("DirectorAgent is disabled.")
+        return
+
+    if config.director.require_manual_approval:
+        show_warning("Manual approval required. Use 'automic director propose' or set require_manual_approval=false")
+        return
+
+    async def _apply():
+        from src.director import DirectorAgent
+        provider = _create_provider(config)
+        director = DirectorAgent(provider, config)
+        changes = await director.analyze()
+        director.show_proposed_changes(changes)
+        applied = director.apply_changes(changes)
+        if applied:
+            show_success("DirectorAgent: changes applied to TODO.md")
+        else:
+            show_info("DirectorAgent: no changes needed")
+
+    asyncio.run(_apply())
 
 
 if __name__ == "__main__":

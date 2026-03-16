@@ -1,8 +1,12 @@
 """
 Async SQLite database layer for AutomicCoder.
 
-Tracks TODOs, AtomicTasks, and Sessions across runs.
+Tracks TODOs, Plans, Tasks, AtomicTasks, and Sessions across runs.
 Uses aiosqlite for non-blocking database operations.
+
+DB = "what we actually did" — the crystallized history.
+JSON = "what we intend to do" — the live working memory.
+MD = "how to think" — the constitution.
 """
 
 import logging
@@ -20,7 +24,36 @@ CREATE TABLE IF NOT EXISTS todos (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     source_file TEXT,
-    status TEXT DEFAULT 'pending' CHECK(status IN ('pending', 'in_progress', 'done', 'failed')),
+    status TEXT DEFAULT 'pending' CHECK(status IN ('pending', 'in_progress', 'done', 'failed', 'escalated')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- Plans table: Refinement Level 1 outputs (crystallized from plans/ JSON)
+CREATE TABLE IF NOT EXISTS plans (
+    id TEXT PRIMARY KEY,
+    todo_id TEXT REFERENCES todos(id),
+    from_todo_ref TEXT,
+    from_todo_hash TEXT,
+    title TEXT,
+    refinement_level INTEGER DEFAULT 1,
+    scope_summary TEXT,
+    approach TEXT,
+    estimated_atoms INTEGER DEFAULT 0,
+    status TEXT DEFAULT 'active' CHECK(status IN ('active', 'completed', 'failed', 'escalated', 'archived')),
+    direction_snapshot TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- Tasks table: Refinement Level 2 outputs (crystallized from tasks/ JSON)
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY,
+    plan_id TEXT REFERENCES plans(id),
+    refinement_level INTEGER DEFAULT 2,
+    summary TEXT,
+    status TEXT DEFAULT 'active' CHECK(status IN ('active', 'completed', 'failed', 'escalated', 'archived')),
+    guidance_snapshot TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -28,17 +61,22 @@ CREATE TABLE IF NOT EXISTS todos (
 -- Atomic Tasks table: individual triplet-schema work units
 CREATE TABLE IF NOT EXISTS atomic_tasks (
     id TEXT PRIMARY KEY,
-    todo_id TEXT NOT NULL REFERENCES todos(id),
+    todo_id TEXT REFERENCES todos(id),
+    task_id TEXT REFERENCES tasks(id),
+    plan_id TEXT REFERENCES plans(id),
     session_id TEXT,
     order_idx INTEGER NOT NULL,
+    kind TEXT DEFAULT 'llm' CHECK(kind IN ('llm', 'system', 'gate')),
     file_target TEXT,
     ast_node_id TEXT,
     node_type TEXT,
-    task_type TEXT NOT NULL CHECK(task_type IN ('spec', 'refactor', 'bug_fix')),
+    task_type TEXT CHECK(task_type IN ('spec', 'refactor', 'bug_fix', NULL)),
     description TEXT,
     expected_behaviour TEXT,
+    system_action TEXT,
+    gate_type TEXT,
     diff TEXT,
-    verdict TEXT DEFAULT 'pending' CHECK(verdict IN ('pass', 'fail', 'pending')),
+    verdict TEXT DEFAULT 'pending' CHECK(verdict IN ('pass', 'fail', 'pending', 'skipped')),
     verdict_reason TEXT,
     resolved_ast_node_id TEXT,
     resolution_confidence REAL DEFAULT 1.0,
@@ -53,11 +91,27 @@ CREATE TABLE IF NOT EXISTS sessions (
     mode TEXT NOT NULL CHECK(mode IN ('manual', 'cicd')),
     provider TEXT,
     model TEXT,
+    plan_id TEXT REFERENCES plans(id),
+    task_id TEXT REFERENCES tasks(id),
+    atomic_file_id TEXT,
     atoms_passed INTEGER DEFAULT 0,
     atoms_failed INTEGER DEFAULT 0,
+    atoms_skipped INTEGER DEFAULT 0,
     commit_sha TEXT,
     log_path TEXT,
-    status TEXT CHECK(status IN ('success', 'partial', 'failed', 'in_progress')),
+    status TEXT CHECK(status IN ('success', 'partial', 'failed', 'in_progress', 'escalated')),
+    created_at TEXT NOT NULL
+);
+
+-- Escalation events table: tracks when limits are hit
+CREATE TABLE IF NOT EXISTS escalations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    refinement_level INTEGER NOT NULL,
+    source_type TEXT NOT NULL,
+    source_id TEXT,
+    reason TEXT NOT NULL,
+    todo_ref TEXT,
+    resolved INTEGER DEFAULT 0,
     created_at TEXT NOT NULL
 );
 """
@@ -67,8 +121,8 @@ class AutomicDB:
     """
     Async database manager for AutomicCoder.
 
-    Provides CRUD operations for TODOs, AtomicTasks, and Sessions.
-    Uses aiosqlite for non-blocking I/O.
+    Provides CRUD operations for TODOs, Plans, Tasks, AtomicTasks,
+    Sessions, and Escalation events. Uses aiosqlite for non-blocking I/O.
 
     Usage:
         db = AutomicDB("db/tasks.db")
@@ -143,7 +197,7 @@ class AutomicDB:
 
         Args:
             todo_id: The TODO to update.
-            status: New status ('pending', 'in_progress', 'done', 'failed').
+            status: New status ('pending', 'in_progress', 'done', 'failed', 'escalated').
         """
         now = datetime.now(timezone.utc).isoformat()
         await self.conn.execute(
@@ -169,6 +223,104 @@ class AutomicDB:
         row = await cursor.fetchone()
         return dict(row) if row else None
 
+    # ─── Plan Operations ────────────────────────────────────────────────
+
+    async def insert_plan(
+        self,
+        plan_id: str,
+        todo_id: str | None,
+        from_todo_ref: str,
+        from_todo_hash: str,
+        title: str,
+        scope_summary: str,
+        approach: str,
+        estimated_atoms: int,
+        direction_snapshot: str,
+    ) -> None:
+        """
+        Insert a crystallized plan record.
+
+        Args:
+            plan_id: Unique plan identifier.
+            todo_id: Parent TODO FK.
+            from_todo_ref: Original TODO text.
+            from_todo_hash: Hash of the TODO text.
+            title: Plan title.
+            scope_summary: Scope summary.
+            approach: Approach description.
+            estimated_atoms: Estimated atom count.
+            direction_snapshot: Hash of Direction.md at creation.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        await self.conn.execute(
+            """INSERT OR REPLACE INTO plans
+            (id, todo_id, from_todo_ref, from_todo_hash, title,
+             scope_summary, approach, estimated_atoms, direction_snapshot,
+             status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)""",
+            (plan_id, todo_id, from_todo_ref, from_todo_hash, title,
+             scope_summary, approach, estimated_atoms, direction_snapshot,
+             now, now),
+        )
+        await self.conn.commit()
+        logger.debug("Inserted plan: %s — %s", plan_id, title)
+
+    async def update_plan_status(self, plan_id: str, status: str) -> None:
+        """Update the status of a plan."""
+        now = datetime.now(timezone.utc).isoformat()
+        await self.conn.execute(
+            "UPDATE plans SET status = ?, updated_at = ? WHERE id = ?",
+            (status, now, plan_id),
+        )
+        await self.conn.commit()
+        logger.debug("Updated plan %s status to %s", plan_id, status)
+
+    async def get_all_plans(self) -> list[dict]:
+        """Retrieve all plans ordered by creation date."""
+        cursor = await self.conn.execute(
+            "SELECT * FROM plans ORDER BY created_at DESC"
+        )
+        rows = await cursor.fetchall()
+        return [dict(row) for row in rows]
+
+    # ─── Task Operations ────────────────────────────────────────────────
+
+    async def insert_task(
+        self,
+        task_id: str,
+        plan_id: str,
+        summary: str,
+        guidance_snapshot: str,
+    ) -> None:
+        """
+        Insert a crystallized task record.
+
+        Args:
+            task_id: Unique task identifier.
+            plan_id: Parent plan FK.
+            summary: Task summary.
+            guidance_snapshot: Hash of DevelopmentGuidance.md.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        await self.conn.execute(
+            """INSERT OR REPLACE INTO tasks
+            (id, plan_id, summary, guidance_snapshot, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'active', ?, ?)""",
+            (task_id, plan_id, summary, guidance_snapshot, now, now),
+        )
+        await self.conn.commit()
+        logger.debug("Inserted task: %s — %s", task_id, summary)
+
+    async def update_task_status(self, task_id: str, status: str) -> None:
+        """Update the status of a task."""
+        now = datetime.now(timezone.utc).isoformat()
+        await self.conn.execute(
+            "UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?",
+            (status, now, task_id),
+        )
+        await self.conn.commit()
+        logger.debug("Updated task %s status to %s", task_id, status)
+
     # ─── Atomic Task Operations ─────────────────────────────────────────
 
     async def insert_atomic_task(
@@ -183,6 +335,11 @@ class AutomicDB:
         task_type: str,
         description: str,
         expected_behaviour: str,
+        kind: str = "llm",
+        plan_id: str | None = None,
+        parent_task_id: str | None = None,
+        system_action: str | None = None,
+        gate_type: str | None = None,
     ) -> None:
         """
         Insert a new atomic task.
@@ -198,19 +355,27 @@ class AutomicDB:
             task_type: spec/refactor/bug_fix (WHAT).
             description: What needs to change.
             expected_behaviour: Expected outcome.
+            kind: Atom kind ('llm', 'system', 'gate').
+            plan_id: Parent plan FK.
+            parent_task_id: Parent task FK.
+            system_action: System action name (for kind='system').
+            gate_type: Gate type (for kind='gate').
         """
         now = datetime.now(timezone.utc).isoformat()
         await self.conn.execute(
-            """INSERT OR REPLACE INTO atomic_tasks 
-            (id, todo_id, session_id, order_idx, file_target, ast_node_id, 
-             node_type, task_type, description, expected_behaviour, 
+            """INSERT OR REPLACE INTO atomic_tasks
+            (id, todo_id, task_id, plan_id, session_id, order_idx, kind,
+             file_target, ast_node_id, node_type, task_type,
+             description, expected_behaviour, system_action, gate_type,
              created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (task_id, todo_id, session_id, order_idx, file_target, ast_node_id,
-             node_type, task_type, description, expected_behaviour, now, now),
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (task_id, todo_id, parent_task_id, plan_id, session_id, order_idx, kind,
+             file_target, ast_node_id, node_type, task_type,
+             description, expected_behaviour, system_action, gate_type,
+             now, now),
         )
         await self.conn.commit()
-        logger.debug("Inserted atomic task: %s (order=%d)", task_id, order_idx)
+        logger.debug("Inserted atomic task: %s (order=%d, kind=%s)", task_id, order_idx, kind)
 
     async def update_atom_verdict(
         self, task_id: str, verdict: str, reason: str | None = None
@@ -220,7 +385,7 @@ class AutomicDB:
 
         Args:
             task_id: The task to update.
-            verdict: 'pass', 'fail', or 'pending'.
+            verdict: 'pass', 'fail', 'pending', or 'skipped'.
             reason: Optional explanation for the verdict.
         """
         now = datetime.now(timezone.utc).isoformat()
@@ -265,9 +430,9 @@ class AutomicDB:
         """
         now = datetime.now(timezone.utc).isoformat()
         await self.conn.execute(
-            """UPDATE atomic_tasks 
-            SET resolved_ast_node_id = ?, resolution_confidence = ?, 
-                resolution_strategy = ?, updated_at = ? 
+            """UPDATE atomic_tasks
+            SET resolved_ast_node_id = ?, resolution_confidence = ?,
+                resolution_strategy = ?, updated_at = ?
             WHERE id = ?""",
             (resolved_id, confidence, strategy, now, task_id),
         )
@@ -311,6 +476,9 @@ class AutomicDB:
         provider: str,
         model: str,
         log_path: str,
+        plan_id: str | None = None,
+        task_id: str | None = None,
+        atomic_file_id: str | None = None,
     ) -> None:
         """
         Insert a new coding session.
@@ -321,13 +489,18 @@ class AutomicDB:
             provider: LLM provider name.
             model: Model name used.
             log_path: Path to session log file.
+            plan_id: Associated plan ID.
+            task_id: Associated task ID.
+            atomic_file_id: Associated atomic file ID.
         """
         now = datetime.now(timezone.utc).isoformat()
         await self.conn.execute(
-            """INSERT INTO sessions 
-            (id, mode, provider, model, log_path, status, created_at)
-            VALUES (?, ?, ?, ?, ?, 'in_progress', ?)""",
-            (session_id, mode, provider, model, log_path, now),
+            """INSERT INTO sessions
+            (id, mode, provider, model, log_path, plan_id, task_id,
+             atomic_file_id, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'in_progress', ?)""",
+            (session_id, mode, provider, model, log_path,
+             plan_id, task_id, atomic_file_id, now),
         )
         await self.conn.commit()
         logger.info("Created session: %s (mode=%s, provider=%s, model=%s)",
@@ -339,6 +512,7 @@ class AutomicDB:
         status: str,
         atoms_passed: int,
         atoms_failed: int,
+        atoms_skipped: int = 0,
         commit_sha: str | None = None,
     ) -> None:
         """
@@ -346,20 +520,22 @@ class AutomicDB:
 
         Args:
             session_id: The session to update.
-            status: 'success', 'partial', or 'failed'.
+            status: 'success', 'partial', 'failed', or 'escalated'.
             atoms_passed: Count of passed atoms.
             atoms_failed: Count of failed atoms.
+            atoms_skipped: Count of skipped atoms.
             commit_sha: Git commit SHA if committed.
         """
         await self.conn.execute(
-            """UPDATE sessions 
-            SET status = ?, atoms_passed = ?, atoms_failed = ?, commit_sha = ?
+            """UPDATE sessions
+            SET status = ?, atoms_passed = ?, atoms_failed = ?,
+                atoms_skipped = ?, commit_sha = ?
             WHERE id = ?""",
-            (status, atoms_passed, atoms_failed, commit_sha, session_id),
+            (status, atoms_passed, atoms_failed, atoms_skipped, commit_sha, session_id),
         )
         await self.conn.commit()
-        logger.info("Session %s completed: status=%s, passed=%d, failed=%d",
-                     session_id, status, atoms_passed, atoms_failed)
+        logger.info("Session %s completed: status=%s, passed=%d, failed=%d, skipped=%d",
+                     session_id, status, atoms_passed, atoms_failed, atoms_skipped)
 
     async def get_all_sessions(self) -> list[dict]:
         """Retrieve all sessions ordered by creation date (newest first)."""
@@ -376,3 +552,51 @@ class AutomicDB:
         )
         row = await cursor.fetchone()
         return dict(row) if row else None
+
+    # ─── Escalation Operations ──────────────────────────────────────────
+
+    async def insert_escalation(
+        self,
+        refinement_level: int,
+        source_type: str,
+        source_id: str,
+        reason: str,
+        todo_ref: str = "",
+    ) -> None:
+        """
+        Record an escalation event.
+
+        Args:
+            refinement_level: Which tier triggered (1=plan, 2=task, 3=atom).
+            source_type: Type of source ('plan', 'task', 'atomic', 'fix').
+            source_id: ID of the source artifact.
+            reason: Why escalation happened.
+            todo_ref: Original TODO text.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        await self.conn.execute(
+            """INSERT INTO escalations
+            (refinement_level, source_type, source_id, reason, todo_ref, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)""",
+            (refinement_level, source_type, source_id, reason, todo_ref, now),
+        )
+        await self.conn.commit()
+        logger.info("Recorded escalation: level=%d, source=%s/%s",
+                     refinement_level, source_type, source_id)
+
+    async def get_unresolved_escalations(self) -> list[dict]:
+        """Retrieve all unresolved escalation events."""
+        cursor = await self.conn.execute(
+            "SELECT * FROM escalations WHERE resolved = 0 ORDER BY created_at DESC"
+        )
+        rows = await cursor.fetchall()
+        return [dict(row) for row in rows]
+
+    async def resolve_escalation(self, escalation_id: int) -> None:
+        """Mark an escalation event as resolved."""
+        await self.conn.execute(
+            "UPDATE escalations SET resolved = 1 WHERE id = ?",
+            (escalation_id,),
+        )
+        await self.conn.commit()
+        logger.debug("Resolved escalation %d", escalation_id)

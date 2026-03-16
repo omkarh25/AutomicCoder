@@ -2,7 +2,9 @@
   "input_files": {
     "todo": "TODO.md",
     "direction": "Director/Direction.md",
-    "guidance": "Director/Development/DevelopmentGuidance.md"
+    "guidance": "Director/Development/DevelopmentGuidance.md",
+    "task_template": "Director/Tasks/AutomicTaskTemplate.md",
+    "director_agent": "Director/DirectorAgent.md"
   },
   "provider": {
     "default": "openai_compat",
@@ -52,5 +54,40 @@
   },
   "db": {
     "path": "db/tasks.db"
+  },
+  "refinement_limits": {
+    "max_plans_per_todo": 3,
+    "max_tasks_per_plan": 3,
+    "max_atoms_per_task": 20,
+    "max_fix_depth": 2
+  },
+  "atom_tail": {
+    "inject_smoke_test": true,
+    "inject_review": true,
+    "inject_approval": false,
+    "inject_git_commit": true,
+    "inject_git_push": false,
+    "inject_crystallize_to_db": true,
+    "inject_update_todo_status": true,
+    "inject_archive_json": false
+  },
+  "director": {
+    "enabled": false,
+    "strategy_file": "Director/DirectorAgent.md",
+    "max_new_todos_per_run": 5,
+    "may_close_todos": false,
+    "may_reprioritize": true,
+    "scan_logs": true,
+    "scan_git": true,
+    "scan_db": true,
+    "allowed_scopes": ["src/", "output/", "tests/"],
+    "require_manual_approval": true,
+    "provider_override": null
+  },
+  "json_store": {
+    "plans_dir": "plans",
+    "tasks_dir": "tasks",
+    "atoms_dir": "atoms",
+    "archive_dir": "archive"
   }
 }

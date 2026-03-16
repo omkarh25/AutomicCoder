@@ -3,6 +3,18 @@ Configuration loader for AutomicCoder.
 
 Reads config.json and provides typed access to all settings.
 Supports runtime overrides from CLI flags.
+
+Sections:
+  - input_files: Paths to MD planning documents
+  - provider: LLM provider settings
+  - smoke_tests: Test runner config
+  - code_review: Review pass config
+  - git: Git operation policies
+  - logging: Log settings
+  - db: Database path
+  - refinement_limits: Escalation ladder caps (NEW)
+  - director: DirectorAgent config (NEW)
+  - atom_tail: Auto-injected system/gate atoms (NEW)
 """
 
 import json
@@ -21,8 +33,10 @@ DEFAULT_CONFIG_PATH = Path("config.json")
 class InputFilesConfig:
     """Paths to input planning documents."""
     todo: str = "TODO.md"
-    direction: str = "Direction.md"
+    direction: str = "Director/Direction.md"
     guidance: str = "Director/Development/DevelopmentGuidance.md"
+    task_template: str = "Director/Tasks/AutomicTaskTemplate.md"
+    director_agent: str = "Director/DirectorAgent.md"
 
 
 @dataclass
@@ -102,6 +116,68 @@ class DBConfig:
 
 
 @dataclass
+class RefinementLimitsConfig:
+    """
+    Escalation ladder caps.
+
+    When any limit is exceeded, the refinement engine escalates back
+    to TODO.md instead of going deeper. This prevents runaway task explosion.
+    """
+    max_plans_per_todo: int = 3
+    max_tasks_per_plan: int = 3
+    max_atoms_per_task: int = 20
+    max_fix_depth: int = 2
+
+
+@dataclass
+class AtomTailConfig:
+    """
+    Auto-injected system/gate atoms appended to every atomic JSON.
+
+    Configurable per profile. Each entry defines a system or gate atom
+    that is always injected at the tail of the atom list.
+    """
+    inject_smoke_test: bool = True
+    inject_review: bool = True
+    inject_approval: bool = False
+    inject_git_commit: bool = True
+    inject_git_push: bool = False
+    inject_crystallize_to_db: bool = True
+    inject_update_todo_status: bool = True
+    inject_archive_json: bool = False
+
+
+@dataclass
+class DirectorConfig:
+    """
+    DirectorAgent configuration for autonomous TODO.md management.
+
+    The DirectorAgent monitors logs, DB, and git to fill TODO.md
+    according to a long-term strategy defined in DirectorAgent.md.
+    """
+    enabled: bool = False
+    strategy_file: str = "Director/DirectorAgent.md"
+    max_new_todos_per_run: int = 5
+    may_close_todos: bool = False
+    may_reprioritize: bool = True
+    scan_logs: bool = True
+    scan_git: bool = True
+    scan_db: bool = True
+    allowed_scopes: list[str] = field(default_factory=lambda: ["src/", "output/", "tests/"])
+    require_manual_approval: bool = True
+    provider_override: str | None = None
+
+
+@dataclass
+class JSONStoreConfig:
+    """Paths for the 3-tier JSON working files."""
+    plans_dir: str = "plans"
+    tasks_dir: str = "tasks"
+    atoms_dir: str = "atoms"
+    archive_dir: str = "archive"
+
+
+@dataclass
 class AutomicConfig:
     """
     Root configuration for AutomicCoder.
@@ -116,6 +192,10 @@ class AutomicConfig:
     git: GitConfig = field(default_factory=GitConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     db: DBConfig = field(default_factory=DBConfig)
+    refinement_limits: RefinementLimitsConfig = field(default_factory=RefinementLimitsConfig)
+    atom_tail: AtomTailConfig = field(default_factory=AtomTailConfig)
+    director: DirectorConfig = field(default_factory=DirectorConfig)
+    json_store: JSONStoreConfig = field(default_factory=JSONStoreConfig)
 
 
 def _build_provider_settings(data: dict[str, Any]) -> ProviderSettings:
@@ -161,6 +241,8 @@ def load_config(config_path: Path | None = None) -> AutomicConfig:
             todo=inp.get("todo", config.input_files.todo),
             direction=inp.get("direction", config.input_files.direction),
             guidance=inp.get("guidance", config.input_files.guidance),
+            task_template=inp.get("task_template", config.input_files.task_template),
+            director_agent=inp.get("director_agent", config.input_files.director_agent),
         )
 
     # Provider
@@ -227,6 +309,57 @@ def load_config(config_path: Path | None = None) -> AutomicConfig:
     if "db" in raw:
         config.db = DBConfig(path=raw["db"].get("path", config.db.path))
 
+    # Refinement limits (escalation ladder)
+    if "refinement_limits" in raw:
+        rl = raw["refinement_limits"]
+        config.refinement_limits = RefinementLimitsConfig(
+            max_plans_per_todo=rl.get("max_plans_per_todo", 3),
+            max_tasks_per_plan=rl.get("max_tasks_per_plan", 3),
+            max_atoms_per_task=rl.get("max_atoms_per_task", 20),
+            max_fix_depth=rl.get("max_fix_depth", 2),
+        )
+
+    # Atom tail (auto-injected system/gate atoms)
+    if "atom_tail" in raw:
+        at = raw["atom_tail"]
+        config.atom_tail = AtomTailConfig(
+            inject_smoke_test=at.get("inject_smoke_test", True),
+            inject_review=at.get("inject_review", True),
+            inject_approval=at.get("inject_approval", False),
+            inject_git_commit=at.get("inject_git_commit", True),
+            inject_git_push=at.get("inject_git_push", False),
+            inject_crystallize_to_db=at.get("inject_crystallize_to_db", True),
+            inject_update_todo_status=at.get("inject_update_todo_status", True),
+            inject_archive_json=at.get("inject_archive_json", False),
+        )
+
+    # Director
+    if "director" in raw:
+        d = raw["director"]
+        config.director = DirectorConfig(
+            enabled=d.get("enabled", False),
+            strategy_file=d.get("strategy_file", "Director/DirectorAgent.md"),
+            max_new_todos_per_run=d.get("max_new_todos_per_run", 5),
+            may_close_todos=d.get("may_close_todos", False),
+            may_reprioritize=d.get("may_reprioritize", True),
+            scan_logs=d.get("scan_logs", True),
+            scan_git=d.get("scan_git", True),
+            scan_db=d.get("scan_db", True),
+            allowed_scopes=d.get("allowed_scopes", ["src/", "output/", "tests/"]),
+            require_manual_approval=d.get("require_manual_approval", True),
+            provider_override=d.get("provider_override"),
+        )
+
+    # JSON store paths
+    if "json_store" in raw:
+        js = raw["json_store"]
+        config.json_store = JSONStoreConfig(
+            plans_dir=js.get("plans_dir", "plans"),
+            tasks_dir=js.get("tasks_dir", "tasks"),
+            atoms_dir=js.get("atoms_dir", "atoms"),
+            archive_dir=js.get("archive_dir", "archive"),
+        )
+
     logger.info("Config loaded successfully — provider=%s, model=%s",
                 config.provider.default,
                 getattr(getattr(config.provider, config.provider.default), "model", "unknown"))
@@ -249,6 +382,8 @@ def save_config(config: AutomicConfig, config_path: Path | None = None) -> None:
             "todo": config.input_files.todo,
             "direction": config.input_files.direction,
             "guidance": config.input_files.guidance,
+            "task_template": config.input_files.task_template,
+            "director_agent": config.input_files.director_agent,
         },
         "provider": {
             "default": config.provider.default,
@@ -298,6 +433,41 @@ def save_config(config: AutomicConfig, config_path: Path | None = None) -> None:
         },
         "db": {
             "path": config.db.path,
+        },
+        "refinement_limits": {
+            "max_plans_per_todo": config.refinement_limits.max_plans_per_todo,
+            "max_tasks_per_plan": config.refinement_limits.max_tasks_per_plan,
+            "max_atoms_per_task": config.refinement_limits.max_atoms_per_task,
+            "max_fix_depth": config.refinement_limits.max_fix_depth,
+        },
+        "atom_tail": {
+            "inject_smoke_test": config.atom_tail.inject_smoke_test,
+            "inject_review": config.atom_tail.inject_review,
+            "inject_approval": config.atom_tail.inject_approval,
+            "inject_git_commit": config.atom_tail.inject_git_commit,
+            "inject_git_push": config.atom_tail.inject_git_push,
+            "inject_crystallize_to_db": config.atom_tail.inject_crystallize_to_db,
+            "inject_update_todo_status": config.atom_tail.inject_update_todo_status,
+            "inject_archive_json": config.atom_tail.inject_archive_json,
+        },
+        "director": {
+            "enabled": config.director.enabled,
+            "strategy_file": config.director.strategy_file,
+            "max_new_todos_per_run": config.director.max_new_todos_per_run,
+            "may_close_todos": config.director.may_close_todos,
+            "may_reprioritize": config.director.may_reprioritize,
+            "scan_logs": config.director.scan_logs,
+            "scan_git": config.director.scan_git,
+            "scan_db": config.director.scan_db,
+            "allowed_scopes": config.director.allowed_scopes,
+            "require_manual_approval": config.director.require_manual_approval,
+            "provider_override": config.director.provider_override,
+        },
+        "json_store": {
+            "plans_dir": config.json_store.plans_dir,
+            "tasks_dir": config.json_store.tasks_dir,
+            "atoms_dir": config.json_store.atoms_dir,
+            "archive_dir": config.json_store.archive_dir,
         },
     }
 
