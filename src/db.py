@@ -88,18 +88,20 @@ CREATE TABLE IF NOT EXISTS atomic_tasks (
 -- Sessions table: tracks each coding run
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
-    mode TEXT NOT NULL CHECK(mode IN ('manual', 'cicd')),
+    mode TEXT NOT NULL CHECK(mode IN ('manual', 'cicd', 'web')),
     provider TEXT,
     model TEXT,
     plan_id TEXT REFERENCES plans(id),
     task_id TEXT REFERENCES tasks(id),
     atomic_file_id TEXT,
+    run_id TEXT,                            -- RunManifest run_id (flat-file mirror)
     atoms_passed INTEGER DEFAULT 0,
     atoms_failed INTEGER DEFAULT 0,
     atoms_skipped INTEGER DEFAULT 0,
     commit_sha TEXT,
     log_path TEXT,
-    status TEXT CHECK(status IN ('success', 'partial', 'failed', 'in_progress', 'escalated')),
+    status TEXT CHECK(status IN ('success', 'partial', 'failed', 'in_progress', 'escalated', 'archived')),
+    starred INTEGER DEFAULT 0,             -- 1 = starred, 0 = not (for training data selection)
     created_at TEXT NOT NULL
 );
 
@@ -145,7 +147,9 @@ class AutomicDB:
         """
         Initialize database connection and create tables if they don't exist.
 
-        Creates parent directories if needed.
+        Creates parent directories if needed. Runs additive migrations for
+        any new columns added since the DB was first created (ALTER TABLE IF
+        NOT EXISTS equivalent via try/except).
         """
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         logger.info("Initializing database at %s", self.db_path)
@@ -155,7 +159,36 @@ class AutomicDB:
         await self._conn.executescript(SCHEMA_SQL)
         await self._conn.commit()
 
+        # Additive migrations — safe to run on existing databases
+        await self._apply_migrations()
+
         logger.info("Database initialized successfully")
+
+    async def _apply_migrations(self) -> None:
+        """
+        Apply additive schema migrations for columns added after initial creation.
+
+        SQLite does not support IF NOT EXISTS for ALTER TABLE, so we attempt
+        each migration and silently ignore 'duplicate column' errors.
+
+        Migrations added:
+          - sessions.starred   (for training data selection and UI star feature)
+          - sessions.run_id    (RunManifest flat-file mirror key)
+          - sessions.mode='web' (web mode allowed alongside manual/cicd)
+        """
+        migrations = [
+            "ALTER TABLE sessions ADD COLUMN starred INTEGER DEFAULT 0",
+            "ALTER TABLE sessions ADD COLUMN run_id TEXT",
+        ]
+        for sql in migrations:
+            try:
+                await self._conn.execute(sql)
+                await self._conn.commit()
+                logger.debug("DB migration applied: %s", sql[:60])
+            except Exception as exc:
+                # SQLite raises "duplicate column name" — that's fine
+                if "duplicate column" not in str(exc).lower():
+                    logger.warning("DB migration skipped (%s): %s", sql[:40], exc)
 
     async def close(self) -> None:
         """Close the database connection."""

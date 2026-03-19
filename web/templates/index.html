@@ -1,304 +1,1247 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-zone="blue">
 <head>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>AutomicCoder</title>
+
+  <!-- HTMX core + SSE extension -->
   <script src="https://unpkg.com/htmx.org@2.0.0"></script>
   <script src="https://cdn.jsdelivr.net/npm/htmx-ext-sse/dist/sse.js"></script>
-  <style>
-    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-    body { background: #0f1117; color: #e1e4e8; font-family: system-ui, sans-serif; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
 
-    /* ── Topbar ── */
-    .topbar {
-      height: 42px; background: #161b22; border-bottom: 1px solid #30363d;
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 0 1rem; flex-shrink: 0;
+  <style>
+    /* ════════════════════════════════════════════════════════════
+       DESIGN TOKENS — Zone-aware color palette
+       The html[data-zone] attribute drives subtle color shifts
+       across the entire UI. Transitions are smooth (0.4s).
+       Zone colours are intentionally low-contrast — just enough
+       to orient the user without being loud.
+    ════════════════════════════════════════════════════════════ */
+
+    :root {
+      /* Base dark palette */
+      --bg-base:       #0f1117;
+      --bg-panel:      #161b22;
+      --bg-input:      #21262d;
+      --border:        #30363d;
+      --text-primary:  #e1e4e8;
+      --text-muted:    #8b949e;
+      --text-link:     #58a6ff;
+
+      /* Status colours */
+      --green:  #3fb950;
+      --yellow: #d29922;
+      --red:    #f85149;
+      --blue:   #58a6ff;
+
+      /* Zone accent colours (subtle glow, not loud) */
+      --zone-accent:      #30363d;   /* neutral default */
+      --zone-accent-dim:  #21262d;
+      --zone-dot-color:   #8b949e;
+      --zone-border:      #30363d;
+
+      /* Topbar zone glow strength */
+      --topbar-shadow: none;
     }
-    .topbar-center { font-size: 0.9rem; font-weight: 600; color: #8b949e; letter-spacing: 0.04em; }
-    .topbar-side { display: flex; gap: 6px; }
+
+    /* 🔵 Blue Zone — Scope */
+    html[data-zone="blue"] {
+      --zone-accent:     #1d4a8a;
+      --zone-accent-dim: #0d2040;
+      --zone-dot-color:  #58a6ff;
+      --zone-border:     #1d4a8a55;
+      --topbar-shadow:   0 1px 0 #1d4a8a66;
+    }
+
+    /* 🟢 Green Zone — Expand */
+    html[data-zone="green"] {
+      --zone-accent:     #1a5c33;
+      --zone-accent-dim: #0a2a18;
+      --zone-dot-color:  #3fb950;
+      --zone-border:     #1a5c3355;
+      --topbar-shadow:   0 1px 0 #3fb95066;
+    }
+
+    /* 🔴 Red Zone — Execute */
+    html[data-zone="red"] {
+      --zone-accent:     #7c1d1d;
+      --zone-accent-dim: #380e0e;
+      --zone-dot-color:  #f85149;
+      --zone-border:     #7c1d1d55;
+      --topbar-shadow:   0 1px 0 #f8514966;
+    }
+
+    /* ─── Reset ─── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: var(--bg-base);
+      color: var(--text-primary);
+      font-family: system-ui, -apple-system, sans-serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* ════════════════════════════════════════════════════════════
+       TOPBAR
+    ════════════════════════════════════════════════════════════ */
+    .topbar {
+      height: 44px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+      box-shadow: var(--topbar-shadow);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 12px;
+      flex-shrink: 0;
+      transition: box-shadow 0.4s ease;
+      gap: 8px;
+    }
+
+    .topbar-left, .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 180px;
+    }
+    .topbar-right { justify-content: flex-end; }
+
+    .topbar-center {
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      letter-spacing: 0.05em;
+      flex: 1;
+      text-align: center;
+    }
+
+    /* Panel toggle buttons */
     .panel-toggle {
-      background: transparent; border: 1px solid #30363d; color: #8b949e;
-      padding: 4px 10px; border-radius: 5px; cursor: pointer; font-size: 0.78rem;
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      padding: 4px 10px;
+      border-radius: 5px;
+      cursor: pointer;
+      font-size: 0.77rem;
       transition: all 0.15s;
     }
-    .panel-toggle:hover, .panel-toggle.active { background: #21262d; color: #58a6ff; border-color: #58a6ff; }
+    .panel-toggle:hover, .panel-toggle.active {
+      background: var(--bg-input);
+      color: var(--text-link);
+      border-color: var(--text-link);
+    }
 
-    /* ── 3-Panel Workspace ── */
+    /* Project context bar */
+    #project-context-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      cursor: pointer;
+      padding: 3px 8px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      transition: border-color 0.15s;
+    }
+    #project-context-bar:hover { border-color: var(--text-link); color: var(--text-primary); }
+
+    .project-bar { display: flex; align-items: center; gap: 6px; font-size: 0.75rem; }
+    .project-name { color: var(--text-primary); font-weight: 500; }
+    .commit-badge, .branch-badge {
+      font-size: 0.68rem;
+      background: var(--bg-base);
+      border: 1px solid var(--border);
+      padding: 1px 5px;
+      border-radius: 3px;
+      color: var(--text-muted);
+      font-family: monospace;
+    }
+    .stack-badges { color: var(--text-muted); font-size: 0.7rem; }
+
+    /* Project dropdown */
+    .project-switcher { position: relative; }
+    #project-dropdown {
+      position: absolute;
+      top: 100%;
+      left: 0;
+      width: 280px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: 0 8px 24px #0008;
+      z-index: 100;
+      padding: 6px 0;
+    }
+    #project-dropdown.hidden { display: none; }
+    .project-list { list-style: none; }
+    .project-option {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      width: 100%;
+      padding: 8px 14px;
+      background: transparent;
+      border: none;
+      color: var(--text-primary);
+      font-size: 0.82rem;
+      cursor: pointer;
+      text-align: left;
+    }
+    .project-option:hover { background: var(--bg-input); }
+    .proj-meta { display: flex; gap: 6px; }
+    .project-list-footer {
+      border-top: 1px solid var(--border);
+      padding: 6px 14px;
+    }
+    .register-btn {
+      background: transparent;
+      border: none;
+      color: var(--text-link);
+      font-size: 0.8rem;
+      cursor: pointer;
+    }
+    .project-dropdown-empty {
+      padding: 12px 14px;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+
+    /* ════════════════════════════════════════════════════════════
+       3-PANEL WORKSPACE
+    ════════════════════════════════════════════════════════════ */
     .workspace {
       flex: 1;
       display: grid;
-      grid-template-columns: 0px 1fr 0px;   /* collapsed by default */
+      grid-template-columns: 0px 1fr 0px;
       grid-template-rows: 1fr;
       transition: grid-template-columns 0.25s ease;
       overflow: hidden;
     }
-    .workspace.left-open  { grid-template-columns: 280px 1fr 0px; }
-    .workspace.right-open { grid-template-columns: 0px 1fr 300px; }
-    .workspace.both-open  { grid-template-columns: 280px 1fr 300px; }
+    .workspace.left-open   { grid-template-columns: 288px 1fr 0px; }
+    .workspace.right-open  { grid-template-columns: 0px 1fr 300px; }
+    .workspace.both-open   { grid-template-columns: 288px 1fr 300px; }
 
-    /* ── Panels ── */
+    /* ─── Panels ─── */
     .panel {
-      overflow: hidden; border-right: 1px solid #30363d;
-      display: flex; flex-direction: column;
-      transition: opacity 0.2s;
+      overflow: hidden;
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-panel);
+      transition: border-color 0.4s;
     }
-    .panel.right-panel { border-right: none; border-left: 1px solid #30363d; }
+    .panel.right-panel { border-right: none; border-left: 1px solid var(--border); }
+
     .panel-header {
-      padding: 10px 14px; font-size: 0.75rem; font-weight: 600;
-      color: #8b949e; text-transform: uppercase; letter-spacing: 0.06em;
-      border-bottom: 1px solid #30363d; flex-shrink: 0;
+      padding: 10px 14px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
     }
-    .panel-body { flex: 1; overflow-y: auto; padding: 10px; }
 
-    /* ── Past Run Cards ── */
-    .run-card {
-      background: #161b22; border: 1px solid #30363d; border-radius: 6px;
-      padding: 10px 12px; margin-bottom: 8px; cursor: pointer;
-    }
-    .run-card:hover { border-color: #58a6ff; }
-    .run-card .run-title { font-size: 0.82rem; color: #e1e4e8; margin-bottom: 4px;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .run-card .run-meta { display: flex; justify-content: space-between; align-items: center; }
-    .run-card .run-date { font-size: 0.72rem; color: #8b949e; }
-    .cost-badge {
-      font-size: 0.7rem; background: #21262d; border: 1px solid #30363d;
-      padding: 1px 7px; border-radius: 10px; color: #3fb950;
-    }
-    .status-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 5px; }
-    .status-dot.success { background: #3fb950; }
-    .status-dot.failed  { background: #f85149; }
-    .recreate-btn {
-      width: 100%; margin-top: 8px; background: transparent; border: 1px solid #30363d;
-      color: #58a6ff; padding: 4px; border-radius: 4px; cursor: pointer; font-size: 0.75rem;
-    }
-    .recreate-btn:hover { background: #21262d; }
-
-    /* ── Center: Current Run ── */
-    .center-panel { display: flex; flex-direction: column; overflow: hidden; }
-
-    .run-header {
-      padding: 10px 14px; background: #161b22; border-bottom: 1px solid #30363d;
+    /* Search box */
+    .panel-search {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
       flex-shrink: 0;
     }
-    .run-header-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
-    .run-title-main { font-size: 0.9rem; font-weight: 600; }
-    .token-wrap { background: #21262d; border-radius: 3px; height: 4px; }
-    .token-bar  { height: 4px; border-radius: 3px; background: #238636; width: 44%; transition: width 0.5s; }
+    .panel-search input {
+      width: 100%;
+      background: var(--bg-base);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      color: var(--text-primary);
+      padding: 5px 10px;
+      font-size: 0.78rem;
+    }
+    .panel-search input:focus { outline: none; border-color: var(--text-link); }
 
+    .panel-body { flex: 1; overflow-y: auto; padding: 8px; }
+
+    /* ════════════════════════════════════════════════════════════
+       LEFT PANEL — Run History Cards
+    ════════════════════════════════════════════════════════════ */
+
+    /* Date group label */
+    .run-group-label {
+      font-size: 0.68rem;
+      font-weight: 700;
+      color: var(--text-muted);
+      letter-spacing: 0.08em;
+      padding: 8px 6px 4px;
+      text-transform: uppercase;
+    }
+
+    /* Run card */
+    .run-card {
+      background: var(--bg-base);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 8px 10px;
+      margin-bottom: 6px;
+      transition: border-color 0.15s;
+    }
+    .run-card:hover { border-color: var(--text-link); }
+
+    .run-card-top {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      margin-bottom: 5px;
+    }
+    .run-checkbox input[type="checkbox"] {
+      margin-top: 2px;
+      accent-color: var(--text-link);
+    }
+    .run-title {
+      font-size: 0.8rem;
+      color: var(--text-primary);
+      line-height: 1.4;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .run-title:hover { color: var(--text-link); }
+
+    /* Star button */
+    .star-btn {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      cursor: pointer;
+      font-size: 0.9rem;
+      padding: 0 2px;
+      flex-shrink: 0;
+      line-height: 1;
+      transition: color 0.15s;
+    }
+    .star-btn:hover, .star-btn.starred { color: var(--yellow); }
+
+    .run-card-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .run-time { font-size: 0.7rem; color: var(--text-muted); }
+    .cost-badge {
+      font-size: 0.68rem;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 10px;
+      color: var(--green);
+      font-family: monospace;
+    }
+    .run-card-actions {
+      display: flex;
+      gap: 4px;
+      opacity: 0;
+      transition: opacity 0.15s;
+    }
+    .run-card:hover .run-card-actions { opacity: 1; }
+    .recreate-btn, .delete-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      padding: 2px 7px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 0.72rem;
+    }
+    .recreate-btn:hover { color: var(--text-link); border-color: var(--text-link); }
+    .delete-btn:hover { color: var(--red); border-color: var(--red); }
+
+    /* Status dots */
+    .status-dot {
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      margin-right: 5px;
+      vertical-align: middle;
+    }
+    .status-dot.success  { background: var(--green); }
+    .status-dot.failed   { background: var(--red); }
+    .status-dot.running  { background: var(--blue); }
+    .status-dot.paused   { background: var(--yellow); }
+    .status-dot.pending  { background: var(--text-muted); }
+
+    /* Bulk bar */
+    .bulk-bar {
+      display: flex;
+      gap: 8px;
+      padding: 8px 4px;
+      border-top: 1px solid var(--border);
+      margin-top: 4px;
+    }
+    .bulk-btn {
+      flex: 1;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      padding: 5px;
+      border-radius: 5px;
+      cursor: pointer;
+      font-size: 0.75rem;
+    }
+    .bulk-btn:hover { color: var(--text-primary); border-color: var(--text-muted); }
+
+    /* ════════════════════════════════════════════════════════════
+       CENTER PANEL — Zone-aware run view
+    ════════════════════════════════════════════════════════════ */
+    .center-panel {
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      background: var(--bg-base);
+    }
+
+    /* Zone banner — the most visible zone indicator */
+    .zone-banner {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 14px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      border-bottom: 1px solid var(--zone-border, var(--border));
+      transition: all 0.4s ease;
+      flex-shrink: 0;
+    }
+    .zone-banner.blue   { background: #0d2040; border-color: #1d4a8a55; }
+    .zone-banner.green  { background: #0a2a18; border-color: #1a5c3355; }
+    .zone-banner.red    { background: #380e0e; border-color: #7c1d1d55; }
+
+    .zone-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .zone-dot.blue  { background: #58a6ff; box-shadow: 0 0 4px #58a6ff88; }
+    .zone-dot.green { background: #3fb950; box-shadow: 0 0 4px #3fb95088; }
+    .zone-dot.red   { background: #f85149; box-shadow: 0 0 4px #f8514988; }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; box-shadow: 0 0 4px #f8514988; }
+      50%       { opacity: 0.6; box-shadow: 0 0 8px #f85149cc; }
+    }
+    .zone-dot.red.pulse { animation: pulse 1.5s ease-in-out infinite; }
+
+    .zone-label   { color: var(--text-primary); }
+    .zone-subtitle { color: var(--text-muted); font-weight: 400; }
+
+    /* Run header */
+    .run-header {
+      padding: 8px 14px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .run-header-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+    }
+    .run-title-main { font-size: 0.88rem; font-weight: 600; }
+    .token-wrap { background: var(--bg-input); border-radius: 3px; height: 3px; }
+    .token-bar  {
+      height: 3px;
+      border-radius: 3px;
+      background: var(--zone-dot-color, var(--green));
+      width: 0%;
+      transition: width 0.5s ease, background 0.4s ease;
+    }
     .progress-pill {
-      display: inline-flex; align-items: center; gap: 6px;
-      font-size: 0.75rem; color: #3fb950; background: #1a4731;
-      padding: 3px 10px; border-radius: 12px; margin-top: 6px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 0.72rem;
+      color: var(--zone-dot-color, var(--green));
+      background: var(--zone-accent-dim, var(--bg-input));
+      padding: 2px 9px;
+      border-radius: 10px;
+      margin-top: 5px;
+      transition: all 0.4s ease;
+      border: 1px solid var(--zone-border, transparent);
     }
 
-    /* ── Log Stream ── */
+    /* ════════════════════════════════════════════════════════════
+       CENTER LOG STREAM — Cline-style blocks
+    ════════════════════════════════════════════════════════════ */
     .log-stream {
-      flex: 1; overflow-y: auto; padding: 12px 16px;
-      font-family: 'Courier New', monospace; font-size: 0.8rem; line-height: 1.6;
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-family: 'SF Mono', 'Cascadia Code', 'Courier New', monospace;
+      font-size: 0.78rem;
+      line-height: 1.6;
     }
-    .log-line { color: #8b949e; padding: 1px 0; }
-    .log-line.info    { color: #8b949e; }
-    .log-line.success { color: #3fb950; }
-    .log-line.warn    { color: #d29922; }
-    .log-section {
-      background: #161b22; border: 1px solid #30363d; border-radius: 5px;
-      padding: 6px 10px; margin: 6px 0;
-    }
-    .log-section summary { cursor: pointer; color: #58a6ff; font-size: 0.8rem; }
 
-    /* ── Gate Atom Block ── */
-    .gate-zone { padding: 10px 16px; flex-shrink: 0; }
-    .gate-block {
-      background: #1c2128; border: 1px solid #d29922; border-radius: 8px;
-      padding: 12px 14px;
+    /* Simple log line */
+    .log-line { color: var(--text-muted); padding: 1px 0; }
+    .log-line.info    { color: var(--text-muted); }
+    .log-line.success { color: var(--green); }
+    .log-line.warn    { color: var(--yellow); }
+    .log-line.error   { color: var(--red); }
+
+    /* ─── Atom Cards (per-atom type) ─── */
+    .atom-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 8px 12px;
+      transition: border-color 0.2s;
     }
-    .gate-label { font-size: 0.8rem; color: #d29922; font-weight: 600; margin-bottom: 6px; display: block; }
-    .gate-preview {
-      font-family: monospace; font-size: 0.75rem; background: #0d1117;
-      padding: 6px 10px; border-radius: 4px; color: #8b949e; margin-bottom: 10px;
+    .atom-card.running { border-color: var(--zone-dot-color, var(--text-muted)); }
+    .atom-card.done    { border-color: var(--border); opacity: 0.9; }
+
+    /* Zone-tinted atom cards */
+    .atom-card.llm    { border-left: 3px solid #58a6ff55; }
+    .atom-card.system { border-left: 3px solid #3fb95055; }
+    .atom-card.gate   { border-left: 3px solid #d2992255; }
+    .atom-card.llm.running    { border-left-color: #58a6ff; }
+    .atom-card.system.running { border-left-color: #3fb950; }
+    .atom-card.gate.running   { border-left-color: #d29922; }
+
+    .atom-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .atom-kind-badge {
+      font-size: 0.68rem;
+      font-weight: 700;
+      padding: 1px 7px;
+      border-radius: 4px;
+      letter-spacing: 0.04em;
+      flex-shrink: 0;
+    }
+    .atom-kind-badge.llm    { background: #1d3a5e; color: #58a6ff; }
+    .atom-kind-badge.system { background: #1a3a2a; color: #3fb950; }
+    .atom-kind-badge.gate   { background: #3a2a10; color: #d29922; }
+
+    .atom-name {
+      color: var(--text-primary);
+      font-size: 0.8rem;
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .atom-status.running { color: var(--blue); }
+    .atom-status.done    { color: var(--green); }
+    .checkpoint-badge {
+      font-size: 0.65rem;
+      color: var(--text-muted);
+      font-family: monospace;
+      margin-left: auto;
+    }
+    .atom-result {
+      margin-top: 5px;
+      font-size: 0.75rem;
+      color: var(--text-muted);
+    }
+
+    /* ─── Thinking Block (collapsible) ─── */
+    .thinking-block {
+      background: #161b2288;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 5px 10px;
+    }
+    .thinking-block summary {
+      cursor: pointer;
+      color: var(--text-muted);
+      font-size: 0.76rem;
+      user-select: none;
+      list-style: none;
+    }
+    .thinking-block summary::-webkit-details-marker { display: none; }
+    .thinking-block summary::before { content: "▶ "; font-size: 0.6rem; }
+    .thinking-block[open] summary::before { content: "▼ "; }
+    .thinking-text {
+      color: var(--text-muted);
+      font-size: 0.76rem;
+      line-height: 1.7;
+      padding-top: 6px;
       white-space: pre-wrap;
+      font-family: system-ui, sans-serif;
     }
-    .gate-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-    .gate-actions button { padding: 6px 14px; border: none; border-radius: 5px; cursor: pointer; font-size: 0.8rem; font-weight: 500; }
+
+    /* ─── Tool Call Block (system atoms) ─── */
+    .tool-call-block {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-left: 3px solid #3fb95055;
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .tool-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 12px;
+      background: #1a3a2a22;
+      font-size: 0.75rem;
+    }
+    .tool-wants { color: var(--text-muted); }
+    .tool-status.running { color: var(--blue); }
+    .tool-status.done    { color: var(--green); }
+    .tool-command {
+      padding: 8px 12px;
+      font-size: 0.76rem;
+      color: var(--text-primary);
+      white-space: pre-wrap;
+      word-break: break-all;
+      background: var(--bg-base);
+    }
+
+    /* ─── File Edit Block (LLM atoms) ─── */
+    .file-edit-block {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-left: 3px solid #58a6ff55;
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .file-edit-header {
+      padding: 6px 12px;
+      background: #1d3a5e22;
+      font-size: 0.75rem;
+    }
+    .edit-wants { color: var(--text-muted); }
+    .file-edit-meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 12px;
+      background: var(--bg-input);
+      border-top: 1px solid var(--border);
+    }
+    .file-name { color: var(--text-primary); font-weight: 500; }
+    .lines-badge {
+      color: var(--green);
+      font-size: 0.72rem;
+      background: #1a3a2a;
+      padding: 1px 6px;
+      border-radius: 4px;
+      border: 1px solid #3fb95033;
+    }
+    .view-btn {
+      margin-left: auto;
+      background: var(--bg-base);
+      border: 1px solid var(--border);
+      color: var(--text-link);
+      padding: 2px 8px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 0.72rem;
+    }
+    .diff-preview {
+      padding: 8px 12px;
+      font-size: 0.73rem;
+      line-height: 1.7;
+      max-height: 160px;
+      overflow-y: auto;
+      background: var(--bg-base);
+      border-top: 1px solid var(--border);
+    }
+    .diff-preview .diff-add { color: var(--green); display: block; }
+    .diff-preview .diff-del { color: var(--red);   display: block; }
+
+    /* ─── Gate Block ─── */
+    .gate-zone {
+      padding: 8px 14px;
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .gate-block {
+      background: #1c2128;
+      border: 1px solid var(--yellow);
+      border-radius: 8px;
+      padding: 10px 14px;
+    }
+    .gate-block.done { border-color: var(--border); opacity: 0.75; }
+    .gate-label {
+      font-size: 0.78rem;
+      color: var(--yellow);
+      font-weight: 600;
+      margin-bottom: 6px;
+      display: block;
+    }
+    .gate-preview {
+      font-size: 0.73rem;
+      background: var(--bg-base);
+      padding: 6px 10px;
+      border-radius: 4px;
+      color: var(--text-muted);
+      margin-bottom: 8px;
+      white-space: pre-wrap;
+      max-height: 80px;
+      overflow-y: auto;
+    }
+    .gate-note {
+      width: 100%;
+      margin-top: 6px;
+      background: var(--bg-base);
+      border: 1px solid var(--border);
+      color: var(--text-primary);
+      padding: 5px 9px;
+      border-radius: 4px;
+      font-size: 0.76rem;
+      resize: none;
+      font-family: system-ui, sans-serif;
+    }
+    .gate-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+    }
+    .gate-actions button {
+      padding: 5px 14px;
+      border: none;
+      border-radius: 5px;
+      cursor: pointer;
+      font-size: 0.78rem;
+      font-weight: 500;
+    }
     .btn-approve  { background: #238636; color: #fff; }
     .btn-reject   { background: #b91c1c; color: #fff; }
-    .btn-escalate { background: #9a3412; color: #fff; }
-    .gate-note {
-      width: 100%; margin-top: 8px; background: #0d1117; border: 1px solid #30363d;
-      color: #e1e4e8; padding: 6px 10px; border-radius: 4px; font-size: 0.78rem;
-      resize: none;
+    .btn-escalate { background: #92400e; color: #fff; }
+    .btn-approve:hover  { background: #2ea043; }
+    .btn-reject:hover   { background: #d73a49; }
+    .btn-escalate:hover { background: #b45309; }
+
+    /* Gate decision (resolved) */
+    .gate-decision {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 0.78rem;
+    }
+    .gate-decision.approve { background: #1a3a2a; border: 1px solid #3fb95033; }
+    .gate-decision.reject  { background: #3a1a1a; border: 1px solid #f8514933; }
+    .gate-decision.escalate { background: #3a2a10; border: 1px solid #d2992233; }
+    .decision-badge { font-weight: 600; }
+    .decision-badge.approve { color: var(--green); }
+    .decision-badge.reject  { color: var(--red); }
+    .decision-badge.escalate { color: var(--yellow); }
+    .decision-note { color: var(--text-muted); font-size: 0.74rem; }
+
+    /* ─── Zone transition banners in log stream ─── */
+    .zone-banner.blue  { color: #58a6ff; }
+    .zone-banner.green { color: #3fb950; }
+    .zone-banner.red   { color: #f85149; }
+
+    /* ─── Interrupt card ─── */
+    .interrupt-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 12px;
+    }
+    .interrupt-header { margin-bottom: 4px; }
+    .interrupt-badge {
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 4px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+    }
+    .interrupt-message { color: var(--text-muted); font-size: 0.78rem; margin-top: 4px; }
+
+    /* Replay header */
+    .replay-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 0;
+      margin-bottom: 8px;
+      font-size: 0.75rem;
+    }
+    .replay-badge { color: var(--text-muted); }
+    .replay-run-id { color: var(--text-link); font-family: monospace; }
+
+    /* Run complete banner */
+    .run-complete-banner {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+      background: #1a3a2a;
+      border: 1px solid #3fb95033;
+      border-radius: 7px;
+      font-size: 0.82rem;
+      color: var(--green);
     }
 
-    /* ── Input Bar ── */
+    /* ════════════════════════════════════════════════════════════
+       INTERRUPT BAR
+    ════════════════════════════════════════════════════════════ */
+    .interrupt-bar {
+      border-top: 1px solid var(--border);
+      padding: 8px 14px;
+      flex-shrink: 0;
+      background: var(--bg-panel);
+      transition: background 0.4s;
+    }
+
+    .interrupt-severity-row {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 6px;
+      flex-wrap: wrap;
+    }
+    .severity-option { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+    .severity-option input[type="radio"] { display: none; }
+    .severity-pill {
+      font-size: 0.7rem;
+      padding: 3px 9px;
+      border-radius: 12px;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      background: var(--bg-base);
+      transition: all 0.15s;
+    }
+    .severity-option input:checked + .severity-pill.red   { background: #380e0e; border-color: var(--red);    color: var(--red); }
+    .severity-option input:checked + .severity-pill.green { background: #0a2a18; border-color: var(--green);  color: var(--green); }
+    .severity-option input:checked + .severity-pill.blue  { background: #0d2040; border-color: var(--blue);   color: var(--blue); }
+    .severity-pill:hover { color: var(--text-primary); border-color: var(--text-muted); }
+
+    .interrupt-form { display: flex; gap: 6px; align-items: flex-end; }
+    .interrupt-form textarea {
+      flex: 1;
+      background: var(--bg-base);
+      border: 1px solid var(--border);
+      color: var(--text-primary);
+      padding: 6px 10px;
+      border-radius: 6px;
+      font-size: 0.78rem;
+      resize: none;
+      font-family: system-ui, sans-serif;
+    }
+    .interrupt-form textarea:focus { outline: none; border-color: var(--text-link); }
+    .interrupt-submit {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      color: var(--text-primary);
+      padding: 6px 14px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.78rem;
+      white-space: nowrap;
+    }
+    .interrupt-submit:hover { border-color: var(--yellow); color: var(--yellow); }
+
+    /* ════════════════════════════════════════════════════════════
+       BOTTOM BARS
+    ════════════════════════════════════════════════════════════ */
+    .auto-approve-bar {
+      padding: 5px 14px;
+      background: var(--bg-base);
+      border-top: 1px solid var(--border);
+      font-size: 0.7rem;
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .auto-approve-bar:hover { color: var(--text-primary); }
+
     .input-bar {
-      display: flex; gap: 8px; padding: 10px 14px;
-      border-top: 1px solid #30363d; flex-shrink: 0; background: #161b22;
+      display: flex;
+      gap: 8px;
+      padding: 9px 14px;
+      border-top: 1px solid var(--border);
+      flex-shrink: 0;
+      background: var(--bg-panel);
     }
     .input-bar input {
-      flex: 1; background: #21262d; border: 1px solid #30363d; color: #e1e4e8;
-      padding: 8px 12px; border-radius: 6px; font-size: 0.85rem;
+      flex: 1;
+      background: var(--bg-base);
+      border: 1px solid var(--border);
+      color: var(--text-primary);
+      padding: 7px 12px;
+      border-radius: 6px;
+      font-size: 0.84rem;
+      font-family: system-ui, sans-serif;
     }
-    .input-bar input:focus { outline: none; border-color: #58a6ff; }
+    .input-bar input:focus { outline: none; border-color: var(--zone-dot-color, var(--text-link)); }
     .input-bar button {
-      background: #238636; color: #fff; border: none;
-      padding: 8px 16px; border-radius: 6px; cursor: pointer;
+      background: var(--zone-accent, #238636);
+      color: #fff;
+      border: none;
+      padding: 7px 16px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.84rem;
+      transition: background 0.3s;
     }
-    .auto-approve-bar {
-      padding: 6px 14px; background: #0d1117; border-top: 1px solid #30363d;
-      font-size: 0.72rem; color: #8b949e; display: flex; justify-content: space-between;
-      cursor: pointer; flex-shrink: 0;
-    }
-    .auto-approve-bar:hover { color: #e1e4e8; }
+    .input-bar button:hover { opacity: 0.88; }
 
-    /* ── Notes Panel ── */
+    /* ════════════════════════════════════════════════════════════
+       RIGHT PANEL — Notes
+    ════════════════════════════════════════════════════════════ */
     .notes-area {
-      flex: 1; background: transparent; color: #e1e4e8; border: none;
-      padding: 12px; font-family: 'Courier New', monospace; font-size: 0.82rem;
-      resize: none; line-height: 1.7;
+      flex: 1;
+      background: transparent;
+      color: var(--text-primary);
+      border: none;
+      padding: 12px;
+      font-family: 'SF Mono', monospace;
+      font-size: 0.8rem;
+      resize: none;
+      line-height: 1.7;
     }
     .notes-area:focus { outline: none; }
     .notes-footer {
-      padding: 8px 12px; border-top: 1px solid #30363d; display: flex;
-      justify-content: space-between; align-items: center; flex-shrink: 0;
+      padding: 7px 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-shrink: 0;
     }
-    .save-indicator { font-size: 0.72rem; color: #3fb950; opacity: 0; transition: opacity 0.3s; }
+    .save-indicator {
+      font-size: 0.7rem;
+      color: var(--green);
+      opacity: 0;
+      transition: opacity 0.3s;
+    }
     .save-indicator.show { opacity: 1; }
     .save-btn {
-      background: #21262d; border: 1px solid #30363d; color: #58a6ff;
-      padding: 4px 12px; border-radius: 5px; cursor: pointer; font-size: 0.78rem;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      color: var(--text-link);
+      padding: 3px 12px;
+      border-radius: 5px;
+      cursor: pointer;
+      font-size: 0.76rem;
     }
 
-    /* ── Polling indicator ── */
-    .htmx-indicator { opacity: 0; transition: opacity 0.2s; font-size: 0.75rem; color: #8b949e; }
-    .htmx-request .htmx-indicator { opacity: 1; }
-
-    /* ── Empty State ── */
+    /* ─── Empty State ─── */
     .empty-state {
-      text-align: center; padding: 2rem; color: #8b949e;
+      text-align: center;
+      padding: 2.5rem 1rem;
+      color: var(--text-muted);
+      font-size: 0.82rem;
+      line-height: 1.8;
     }
+
+    /* ─── Dirty file indicator (SSE OOB swap) ─── */
+    .dirty-warning {
+      font-size: 0.72rem;
+      color: var(--yellow);
+      padding: 3px 8px;
+      background: #3a2a1022;
+      border: 1px solid var(--yellow);
+      border-radius: 4px;
+      display: none;
+    }
+    .dirty-warning.visible { display: block; }
+
+    /* ─── Scrollbar ─── */
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
   </style>
 </head>
+
 <body>
 
-<!-- ── Topbar ── -->
+<!-- ══════════════════════════════════════════════════════════════
+     TOPBAR
+══════════════════════════════════════════════════════════════ -->
 <div class="topbar">
-  <div class="topbar-side">
+
+  <!-- Left: panel toggles + project switcher -->
+  <div class="topbar-left">
     <button class="panel-toggle active" id="toggle-left" onclick="togglePanel('left')">
-      ☰ Past Runs
+      ☰ Runs
     </button>
+
+    <!-- Project switcher -->
+    <div class="project-switcher" id="project-switcher">
+      <div id="project-context-bar"
+           class="project-bar"
+           onclick="toggleProjectDropdown()"
+           title="Switch project">
+        {% if active_project %}
+          <span class="project-name">📁 {{ active_project.name }}</span>
+          <span class="commit-badge">⎇ {{ (active_project.last_seen_commit or '?')[:8] }}</span>
+          {% if active_project.tech_stack %}
+          <span class="stack-badges">{{ active_project.tech_stack[:3] | join(' · ') }}</span>
+          {% endif %}
+        {% else %}
+          <span class="project-name" style="color:var(--text-muted)">📁 No project ▾</span>
+        {% endif %}
+      </div>
+
+      <div id="project-dropdown" class="hidden"
+           hx-get="/projects/list"
+           hx-trigger="revealed"
+           hx-swap="innerHTML">
+        <div style="padding:10px;color:var(--text-muted);font-size:0.78rem;">Loading…</div>
+      </div>
+    </div>
   </div>
-  <span class="topbar-center">AutomicCoder</span>
-  <div class="topbar-side">
+
+  <!-- Center: App name + zone awareness -->
+  <div class="topbar-center">AutomicCoder</div>
+
+  <!-- Right: dirty file indicator + notes toggle -->
+  <div class="topbar-right">
+    <div id="dirty-indicator" class="dirty-warning"></div>
     <button class="panel-toggle" id="toggle-right" onclick="togglePanel('right')">
       Notes ☰
     </button>
   </div>
+
 </div>
 
-<!-- ── Workspace ── -->
+
+<!-- ══════════════════════════════════════════════════════════════
+     3-PANEL WORKSPACE
+══════════════════════════════════════════════════════════════ -->
 <div class="workspace" id="workspace">
 
-  <!-- LEFT: Past Runs -->
+  <!-- ── LEFT: Past Runs ── -->
   <div class="panel left-panel">
     <div class="panel-header">Recent Runs</div>
-    <div class="panel-body"
+
+    <!-- Search -->
+    <div class="panel-search">
+      <input type="text"
+             placeholder="🔍 Search runs…"
+             hx-get="/panels/past-runs"
+             hx-trigger="keyup changed delay:300ms"
+             hx-target="#left-panel-body"
+             hx-swap="innerHTML"
+             name="q"/>
+    </div>
+
+    <!-- Run list -->
+    <div class="panel-body" id="left-panel-body"
          hx-get="/panels/past-runs"
-         hx-trigger="load"
+         hx-trigger="load, refresh from:body"
          hx-swap="innerHTML">
-      <!-- Server returns run cards here -->
+      <div class="empty-state">Loading runs…</div>
     </div>
   </div>
 
-  <!-- CENTER: Current Run -->
-  <div class="center-panel"
+
+  <!-- ── CENTER: Active Run ── -->
+  <div class="center-panel" id="center-panel"
        hx-get="/panels/current-run"
-       hx-trigger="load, every 5s"
+       hx-trigger="load"
        hx-swap="innerHTML">
 
-    <!-- Run Header -->
+    <!-- Zone banner (placeholder — replaced on load) -->
+    <div id="zone-indicator" class="zone-banner blue">
+      <span class="zone-dot blue"></span>
+      <span class="zone-label">🔵 Ready</span>
+      <span class="zone-subtitle">— Loading…</span>
+    </div>
+
+    <!-- Run header -->
     <div class="run-header">
       <div class="run-header-top">
-        <span class="run-title-main">⚡ Loading...</span>
+        <span class="run-title-main">AutomicCoder</span>
         <span class="cost-badge">$0.00</span>
       </div>
-      <div class="token-wrap">
-        <div class="token-bar" style="width: 0%"></div>
-      </div>
-      <div class="progress-pill">
-        ● Waiting for session...
-      </div>
+      <div class="token-wrap"><div class="token-bar" style="width:0%"></div></div>
+      <div id="progress-pill" class="progress-pill">● Initializing…</div>
     </div>
 
-    <!-- Log Stream -->
+    <!-- Log stream -->
     <div id="center-log" class="log-stream">
-      <div class="empty-state">Waiting for session to start...</div>
+      <div class="empty-state">
+        <div style="font-size:1.8rem;margin-bottom:10px;">⚡</div>
+        <div>Type a task below to start a run.</div>
+      </div>
     </div>
 
-    <!-- Gate Atom Zone -->
-    <div id="gate-zone" class="gate-zone">
-      <!-- Gate blocks will be inserted here by SSE or polling -->
-    </div>
+    <!-- Gate zone -->
+    <div id="gate-zone" class="gate-zone"></div>
 
-    <!-- Auto-approve Bar -->
+    <!-- Auto-approve bar -->
     <div class="auto-approve-bar">
       <span>Auto-approve: Read (all), Edit (all), All Commands</span>
       <span>›</span>
     </div>
 
-    <!-- Input Bar -->
+    <!-- Input bar -->
     <form class="input-bar"
-          hx-post="/run/current/message"
+          hx-post="/run/start"
           hx-target="#center-log"
           hx-swap="beforeend"
-          hx-on:htmx-after-request="this.reset()">
-      <input type="text" name="message" placeholder="Type your task here…" autocomplete="off"/>
+          hx-on:htmx-after-request="this.reset(); htmx.trigger('#left-panel-body','refresh')">
+      <input type="text" name="todo_text" placeholder="Type your task here…" autocomplete="off"/>
       <button type="submit">➤</button>
     </form>
 
   </div>
 
-  <!-- RIGHT: Notes -->
+
+  <!-- ── RIGHT: Notes ── -->
   <div class="panel right-panel">
     <div class="panel-header">Notes</div>
-    <form style="flex:1;display:flex;flex-direction:column;"
-          hx-post="/panels/notes"
-          hx-swap="none"
-          hx-on:htmx-after-request="
-            let el = document.getElementById('save-ok');
-            el.classList.add('show');
-            setTimeout(() => el.classList.remove('show'), 2000);
-          ">
-      <textarea class="notes-area" name="notes"
-                placeholder="Jot observations, ideas, flags…&#10;&#10;@ to mention a run or atom"></textarea>
-      <div class="notes-footer">
-        <span id="save-ok" class="save-indicator">✓ Saved</span>
-        <button type="submit" class="save-btn">Save</button>
-      </div>
-    </form>
+    <div style="flex:1;display:flex;flex-direction:column;"
+         hx-get="/panels/notes"
+         hx-trigger="load"
+         hx-swap="innerHTML">
+      <div class="empty-state">Loading…</div>
+    </div>
   </div>
 
-</div>
+</div><!-- /.workspace -->
 
+
+<!-- ══════════════════════════════════════════════════════════════
+     JAVASCRIPT — Panel toggles, zone awareness, project dropdown
+══════════════════════════════════════════════════════════════ -->
 <script>
-  const state = { left: true, right: false };
+  /* ─── Panel toggle ─── */
+  const panelState = { left: true, right: false };
 
   function togglePanel(side) {
-    state[side] = !state[side];
-    document.getElementById('toggle-' + side).classList.toggle('active', state[side]);
+    panelState[side] = !panelState[side];
+    document.getElementById('toggle-' + side).classList.toggle('active', panelState[side]);
     applyLayout();
   }
 
   function applyLayout() {
     const ws = document.getElementById('workspace');
-    ws.className = 'workspace' +
-      (state.left && state.right ? ' both-open'  :
-       state.left                ? ' left-open'  :
-       state.right               ? ' right-open' : '');
+    ws.className = 'workspace' + (
+      panelState.left && panelState.right ? ' both-open'  :
+      panelState.left                     ? ' left-open'  :
+      panelState.right                    ? ' right-open' : ''
+    );
   }
 
-  applyLayout(); // init
+  applyLayout();
+
+  /* ─── Zone-aware UI update ─── */
+  // Called whenever a zone_transition SSE event arrives
+  // (or when the page loads and detects the current zone)
+  function applyZone(zone) {
+    const valid = ['blue', 'green', 'red'];
+    if (!valid.includes(zone)) return;
+    document.documentElement.setAttribute('data-zone', zone);
+
+    // Also pulse the red dot when in red zone
+    const dot = document.querySelector('#zone-indicator .zone-dot');
+    if (dot) {
+      dot.classList.remove('pulse');
+      if (zone === 'red') dot.classList.add('pulse');
+    }
+  }
+
+  // Listen for zone_transition SSE events and apply zone
+  document.body.addEventListener('htmx:sseMessage', function(evt) {
+    if (evt.detail.type === 'zone_transition') {
+      // Extract zone from the banner class in the data HTML
+      const data = evt.detail.data;
+      const m = data.match(/zone-banner\s+(blue|green|red)/);
+      if (m) applyZone(m[1]);
+    }
+
+    // stream_end → refresh left panel after run completes
+    if (evt.detail.type === 'stream_end') {
+      setTimeout(() => htmx.trigger('#left-panel-body', 'refresh'), 800);
+    }
+
+    // progress OOB swap → update token bar width too
+    if (evt.detail.type === 'progress') {
+      // token bar follows zone colour — already handled by CSS var
+    }
+  });
+
+  /* ─── Interrupt severity sync ─── */
+  // Delegated listener so it works after HTMX re-renders the center panel
+  document.addEventListener('change', function(e) {
+    if (e.target && e.target.name === 'interrupt-severity') {
+      const el = document.getElementById('interrupt-severity-val');
+      if (el) el.value = e.target.value;
+    }
+  });
+
+  /* ─── Project dropdown toggle ─── */
+  function toggleProjectDropdown() {
+    const dd = document.getElementById('project-dropdown');
+    if (!dd) return;
+    dd.classList.toggle('hidden');
+    // Trigger HTMX load if first open
+    if (!dd.classList.contains('hidden')) {
+      htmx.trigger(dd, 'revealed');
+    }
+  }
+
+  // Close dropdown when clicking outside
+  document.addEventListener('click', function(e) {
+    const switcher = document.getElementById('project-switcher');
+    const dd = document.getElementById('project-dropdown');
+    if (switcher && dd && !switcher.contains(e.target)) {
+      dd.classList.add('hidden');
+    }
+  });
+
+  /* ─── Bulk run selection ─── */
+  function selectAllRuns() {
+    document.querySelectorAll('.bulk-select').forEach(cb => cb.checked = true);
+  }
+  function selectNoneRuns() {
+    document.querySelectorAll('.bulk-select').forEach(cb => cb.checked = false);
+  }
+
+  /* ─── Detect current zone on panel load and apply ─── */
+  document.addEventListener('htmx:afterSwap', function(evt) {
+    // After the center panel loads, read the zone-banner class and apply
+    const banner = document.getElementById('zone-indicator');
+    if (banner) {
+      const classes = banner.className;
+      const m = classes.match(/zone-banner\s+(blue|green|red)/);
+      if (m) applyZone(m[1]);
+    }
+  });
+
+  /* ─── Token bar zone colour ─── */
+  // Observe zone changes and update token-bar background to match
+  const zoneObserver = new MutationObserver(function() {
+    const zone = document.documentElement.getAttribute('data-zone') || 'blue';
+    const colourMap = { blue: '#58a6ff', green: '#3fb950', red: '#f85149' };
+    const bars = document.querySelectorAll('.token-bar');
+    bars.forEach(b => b.style.background = colourMap[zone] || '#3fb950');
+  });
+  zoneObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-zone'] });
 </script>
 
 </body>
